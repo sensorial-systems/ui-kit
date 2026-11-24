@@ -16,6 +16,10 @@
 //!   lifted over another control never acts on it, nor does one slid onto it.
 //! - **Taps.** A release says whether it ended a tap (short and still,
 //!   by [`Tap`]), so a hold, however it ends, is never one.
+//! - **Velocity.** Each contact says how fast it is moving, smoothed over
+//!   a few hundredths of a second, and a release how fast it was moving as
+//!   it lifted: a flick, or a drag let go of while still moving, and not a
+//!   finger that stopped before it lifted.
 //! - **Inert contacts.** After [`Contacts::clear`], everything down at that
 //!   moment, seen yet or not, does nothing until it lifts: a finger that
 //!   opened a screen does not press what is under it on the next.
@@ -78,7 +82,20 @@ pub struct Contact<T> {
     pub force: Option<f32>,
     /// Whether it ever went further than the tap's travel from `start`.
     pub moved: bool,
+    /// How fast it is moving, in the input's coordinates a second (see
+    /// [`VELOCITY_SMOOTHING`]). Zero without [`Input::time`].
+    pub velocity: Vec2,
 }
+
+/// The time over which a contact's velocity is smoothed, in seconds: long
+/// enough to even out a digitizer's uneven reports, short enough to follow
+/// a flick.
+pub const VELOCITY_SMOOTHING: f64 = 0.03;
+
+/// How long a contact may report the same place and still be taken as
+/// moving: a digitizer reports less often than some displays draw, and a
+/// step with no new report is not a stop.
+const STILL_AFTER: f64 = 0.05;
 
 impl<T> Contact<T> {
     /// How long it has been down at `time`.
@@ -93,16 +110,20 @@ pub enum ContactEvent<T> {
     /// A contact touched down on `target`.
     Pressed { id: ContactId, target: T, at: Vec2 },
     /// A contact lifted, at `at`, from the `target` it touched down on.
-    /// `tap` if it was short and still.
-    Released { id: ContactId, target: T, at: Vec2, tap: bool },
+    /// `tap` if it was short and still; `velocity`, how fast it was moving
+    /// as it lifted (see [`Contact::velocity`]).
+    Released { id: ContactId, target: T, at: Vec2, tap: bool, velocity: Vec2 },
 }
 
 /// The contacts down now, followed from step to step. See the module.
 #[derive(Clone, Debug)]
 pub struct Contacts<T> {
     /// Every contact down, its target None where it touched nothing or was
-    /// made inert.
+    /// made inert, and where and when it last reported a new place.
     followed: Vec<Contact<Option<T>>>,
+    samples: Vec<(Vec2, f64)>,
+    /// The latest step's time.
+    now: f64,
     tap: Tap,
     /// Everything down at the next step is inert, seen before or not.
     inert: bool,
@@ -110,7 +131,7 @@ pub struct Contacts<T> {
 
 impl<T: Copy> Contacts<T> {
     pub fn new(tap: Tap) -> Self {
-        Self { followed: Vec::new(), tap, inert: false }
+        Self { followed: Vec::new(), samples: Vec::new(), now: 0.0, tap, inert: false }
     }
 
     /// Follows one step of input. A contact that appeared is hit-tested at
@@ -126,25 +147,47 @@ impl<T: Copy> Contacts<T> {
         let present = current(input);
         let mut events = Vec::new();
 
-        // Lifted: released where they last were.
+        // Lifted: released where they last were, as fast as they were going
+        // (slowed for any time they have been still since).
+        self.now = time;
         let mut kept = Vec::with_capacity(self.followed.len());
-        for f in self.followed.drain(..) {
+        let mut kept_samples = Vec::with_capacity(self.followed.len());
+        for (f, sample) in self.followed.drain(..).zip(self.samples.drain(..)) {
             if present.iter().any(|(id, ..)| *id == f.id) {
                 kept.push(f);
+                kept_samples.push(sample);
                 continue;
             }
             if let Some(target) = f.target {
                 let c = &f;
                 let tap = !c.moved && c.held(time) < self.tap.seconds;
-                events.push(ContactEvent::Released { id: c.id, target, at: c.position, tap });
+                let velocity = slowed(c.velocity, sample.1, time);
+                events.push(ContactEvent::Released { id: c.id, target, at: c.position, tap, velocity });
             }
         }
         self.followed = kept;
+        self.samples = kept_samples;
 
         // Moved, or new.
         for (id, position, force) in present {
-            match self.followed.iter_mut().find(|f| f.id == id) {
-                Some(c) => {
+            match self.followed.iter().position(|f| f.id == id) {
+                Some(k) => {
+                    let (c, sample) = (&mut self.followed[k], &mut self.samples[k]);
+                    if position != sample.0 {
+                        let dt = time - sample.1;
+                        if dt > 0.0 {
+                            let now = Vec2::new(
+                                ((position.x - sample.0.x) as f64 / dt) as f32,
+                                ((position.y - sample.0.y) as f64 / dt) as f32,
+                            );
+                            let a = (1.0 - (-dt / VELOCITY_SMOOTHING).exp()) as f32;
+                            c.velocity = Vec2::new(
+                                c.velocity.x + (now.x - c.velocity.x) * a,
+                                c.velocity.y + (now.y - c.velocity.y) * a,
+                            );
+                        }
+                        *sample = (position, time);
+                    }
                     c.position = position;
                     c.force = force;
                     c.moved |= distance(position, c.start) > self.tap.travel;
@@ -162,7 +205,9 @@ impl<T: Copy> Contacts<T> {
                         since: time,
                         force,
                         moved: false,
+                        velocity: Vec2::new(0.0, 0.0),
                     });
+                    self.samples.push((position, time));
                 }
             }
         }
@@ -172,7 +217,7 @@ impl<T: Copy> Contacts<T> {
 
     /// The contacts down on a target, in the order they touched down.
     pub fn iter(&self) -> impl Iterator<Item = Contact<T>> + '_ {
-        self.followed.iter().filter_map(|c| {
+        self.followed.iter().zip(&self.samples).filter_map(|(c, sample)| {
             c.target.map(|target| Contact {
                 id: c.id,
                 target,
@@ -181,6 +226,7 @@ impl<T: Copy> Contacts<T> {
                 since: c.since,
                 force: c.force,
                 moved: c.moved,
+                velocity: slowed(c.velocity, sample.1, self.now),
             })
         })
     }
@@ -221,6 +267,18 @@ fn current(input: &Input) -> Vec<(ContactId, Vec2, Option<f32>)> {
         }
     }
     present
+}
+
+/// `velocity`, slowed for the time since `moved` beyond a digitizer's
+/// silence: a contact that has stopped comes to rest within a few
+/// hundredths of a second.
+fn slowed(velocity: Vec2, moved: f64, time: f64) -> Vec2 {
+    let still = time - moved - STILL_AFTER;
+    if still <= 0.0 {
+        return velocity;
+    }
+    let k = (-still / VELOCITY_SMOOTHING).exp() as f32;
+    Vec2::new(velocity.x * k, velocity.y * k)
 }
 
 fn distance(a: Vec2, b: Vec2) -> f32 {
@@ -335,6 +393,68 @@ mod tests {
         assert!(c.update(&fingers(&[(1, 300.0, 0.0)], 0.0), hit).is_empty());
         assert!(c.update(&fingers(&[(1, 50.0, 0.0)], 0.1), hit).is_empty(), "slid onto a control");
         assert!(c.update(&fingers(&[], 0.2), hit).is_empty());
+    }
+
+    /// Steps of a finger moving `speed` px/s along x for `seconds`, every
+    /// `dt`, from x = 0 at `t0`; returns the time it ends.
+    fn slide(c: &mut Contacts<Control>, speed: f32, seconds: f64, dt: f64, t0: f64) -> f64 {
+        let mut t = t0;
+        while t < t0 + seconds - 1e-9 {
+            t += dt;
+            let x = (speed as f64 * (t - t0)) as f32;
+            c.update(&fingers(&[(1, x, 0.0)], t), |_| Some(Control::Left));
+        }
+        t
+    }
+
+    #[test]
+    fn a_moving_contact_says_how_fast() {
+        let mut c = Contacts::new(Tap::default());
+        c.update(&fingers(&[(1, 0.0, 0.0)], 0.0), |_| Some(Control::Left));
+        let t = slide(&mut c, 800.0, 0.2, 1.0 / 120.0, 0.0);
+        let v = c.iter().next().unwrap().velocity;
+        assert!((v.x - 800.0).abs() < 10.0 && v.y.abs() < 1e-3, "{v:?}");
+        // A flick: lifted while still moving, it keeps its speed.
+        let up = c.update(&fingers(&[], t + 1.0 / 120.0), hit);
+        let [ContactEvent::Released { velocity, .. }] = up[..] else { panic!("{up:?}") };
+        assert!((velocity.x - 800.0).abs() < 10.0, "{velocity:?}");
+    }
+
+    #[test]
+    fn a_contact_that_stopped_before_lifting_was_still() {
+        let mut c = Contacts::new(Tap::default());
+        c.update(&fingers(&[(1, 0.0, 0.0)], 0.0), |_| Some(Control::Left));
+        let t = slide(&mut c, 800.0, 0.2, 1.0 / 120.0, 0.0);
+        let x = (800.0 * 0.2) as f32;
+        let mut t2 = t;
+        while t2 < t + 0.2 {
+            t2 += 1.0 / 120.0;
+            c.update(&fingers(&[(1, x, 0.0)], t2), hit);
+        }
+        assert!(c.iter().next().unwrap().velocity.x.abs() < 10.0);
+        let up = c.update(&fingers(&[], t2 + 0.01), hit);
+        let [ContactEvent::Released { velocity, .. }] = up[..] else { panic!("{up:?}") };
+        assert!(velocity.x.abs() < 10.0, "{velocity:?}");
+    }
+
+    #[test]
+    fn a_display_faster_than_the_digitizer_does_not_halt_a_contact() {
+        // A 240 Hz display over a 60 Hz digitizer: three steps in four
+        // report no new place.
+        let mut c = Contacts::new(Tap::default());
+        c.update(&fingers(&[(1, 0.0, 0.0)], 0.0), |_| Some(Control::Left));
+        let mut x = 0.0f32;
+        for step in 1..=48 {
+            let t = step as f64 / 240.0;
+            if step % 4 == 0 {
+                x = (500.0 * t) as f32;
+            }
+            c.update(&fingers(&[(1, x, 0.0)], t), |_| Some(Control::Left));
+            if step > 28 {
+                let v = c.iter().next().unwrap().velocity.x;
+                assert!((v - 500.0).abs() < 25.0, "step {step}: {v}");
+            }
+        }
     }
 
     #[test]
