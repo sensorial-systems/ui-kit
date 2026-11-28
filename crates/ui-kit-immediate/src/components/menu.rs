@@ -300,6 +300,14 @@ pub struct Dropdown<'a> {
     options: &'a [&'a str],
     disabled: bool,
     font_size: Option<f32>,
+    searchable: bool,
+}
+
+/// Whether `option` is one a search for `query` finds: every word of the
+/// query is in it, ignoring case. An empty query finds everything.
+pub fn search_matches(option: &str, query: &str) -> bool {
+    let option = option.to_lowercase();
+    query.to_lowercase().split_whitespace().all(|word| option.contains(word))
 }
 
 impl<'a> Dropdown<'a> {
@@ -308,7 +316,16 @@ impl<'a> Dropdown<'a> {
             options,
             disabled: false,
             font_size: None,
+            searchable: false,
         }
+    }
+
+    /// A search field at the top of the list: typing narrows the options to
+    /// those with every word typed ([`search_matches`]), and Enter picks the
+    /// first of them. It is focused, and empty, each time the list opens.
+    pub fn searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -334,18 +351,30 @@ impl<'a> Dropdown<'a> {
         .show(ui, id, rect);
         let row = ROW * (self.font_size.unwrap_or(ROW_FONT) / ROW_FONT).max(1.0);
         let popup_id = format!("{id}-options");
+        let search_id = format!("{id}-search");
         if response.clicked {
             ui.toggle_popup(&popup_id);
+            if self.searchable && ui.is_popup_open(&popup_id) {
+                ui.remove_data(&search_id);
+                ui.request_focus(&search_id);
+            }
         }
         if !ui.is_popup_open(&popup_id) {
             return response;
         }
+        let mut query: String = if self.searchable { ui.data(&search_id).unwrap_or_default() } else { String::new() };
+        let shown: Vec<usize> = (0..self.options.len())
+            .filter(|i| search_matches(self.options[*i], &query))
+            .collect();
+        // The search field is a row of its own; with nothing found, a row
+        // says so.
+        let rows_needed = shown.len().max(1) + usize::from(self.searchable);
         let popup = keep_inside(
             Rect::new(
                 rect.x,
                 rect.bottom() + OFFSET,
                 rect.width,
-                popup_height_with(self.options.len(), row),
+                popup_height_with(rows_needed, row),
             ),
             viewport(ui),
         );
@@ -355,7 +384,21 @@ impl<'a> Dropdown<'a> {
                 ui.reserve(Layer::OVERLAY, popup);
                 popup_surface(ui, popup, 10.0);
                 let mut rows = Stack::new(popup.inset(PADDING), ROW_GAP);
-                for (i, option) in self.options.iter().enumerate() {
+                if self.searchable {
+                    super::TextInput::new("Search").show(ui, &search_id, rows.row(row), &mut query);
+                    if let Some(&first) = shown.first() {
+                        if ui.consume_key(Key::Enter) {
+                            response.changed = first != *selected;
+                            *selected = first;
+                            ui.close_popup(&popup_id);
+                        }
+                    }
+                    if shown.is_empty() {
+                        super::Label::muted().show(ui, rows.row(row), "No matches");
+                    }
+                }
+                for &i in &shown {
+                    let option = &self.options[i];
                     let variant = if i == *selected {
                         ButtonVariant::Secondary
                     } else {
@@ -379,6 +422,9 @@ impl<'a> Dropdown<'a> {
                 ui.interact(&popup_id, popup);
             });
         });
+        if self.searchable {
+            ui.set_data(&search_id, query);
+        }
         let outside = ui.pressed()
             && ui
                 .input()
@@ -450,6 +496,43 @@ mod tests {
         );
         assert_eq!(chosen.as_deref(), Some("c"));
         assert!(!state.is_open());
+    }
+
+    #[test]
+    fn a_search_finds_options_with_every_word() {
+        assert!(search_matches("DreamShaper 8 LCM", ""));
+        assert!(search_matches("DreamShaper 8 LCM", "dream"));
+        assert!(search_matches("DreamShaper 8 LCM", "lcm DREAM"));
+        assert!(!search_matches("DreamShaper 8 LCM", "sdxs"));
+        assert!(!search_matches("SDXS 0.9", "sdxs dream"));
+    }
+
+    #[test]
+    fn a_searchable_dropdown_lists_only_what_matches() {
+        let options = ["SDXS 0.9", "SDXS DreamShaper", "DreamShaper 8 LCM"];
+        let mut ui = Ui::default();
+        let mut selected = 0;
+        let rect = Rect::new(0.0, 0.0, 240.0, 34.0);
+        let mut frame = |ui: &mut Ui, down: bool, text: &str| {
+            ui.begin(Input {
+                pointer: Some(Point::new(20.0, 17.0)),
+                down,
+                text: text.into(),
+                viewport: Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
+                ..Default::default()
+            });
+            Dropdown::new(&options).searchable(true).show(ui, "model", rect, &mut selected);
+            let _ = ui.end();
+        };
+        frame(&mut ui, false, "");
+        frame(&mut ui, true, "");
+        frame(&mut ui, false, "");
+        // Open, the search focused: every option is listed.
+        assert!(options.iter().all(|o| ui.commands.iter().any(|c| c.text == *o)));
+        frame(&mut ui, false, "lcm");
+        frame(&mut ui, false, "");
+        let listed: Vec<&str> = options.iter().copied().filter(|o| ui.commands.iter().any(|c| c.text == *o)).collect();
+        assert_eq!(listed, vec!["SDXS 0.9", "DreamShaper 8 LCM"], "the closed field shows the selection");
     }
 
     #[test]

@@ -65,7 +65,7 @@ pub use input::{swatch, Checkbox, NumberField, OtpInput, Select, Slider, Switch,
 pub use instruments::{centered_text, Dial, Indicator, InstrumentPanel, Oscilloscope};
 pub use job_list::{Job, JobAction, JobBadge, JobGroup, JobList, JobStatus};
 pub use label::Label;
-pub use menu::{popup_height, Dropdown, Menu, MenuItem, MenuLayout, MenuState};
+pub use menu::{popup_height, search_matches, Dropdown, Menu, MenuItem, MenuLayout, MenuState};
 pub use morph_reel::{fill_mesh, paint_scene, stroke_mesh, MorphReel};
 pub use navigation::{Sidebar, SidebarItem};
 pub use pipeline::{PipelineBoard, PipelineCard, PipelineColumn, PipelineResponse, PipelineState};
