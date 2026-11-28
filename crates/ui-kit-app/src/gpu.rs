@@ -32,17 +32,15 @@ pub(crate) async fn instance() -> wgpu::Instance {
 }
 
 /// An adapter that can present to `surface`, and the device the application
-/// asks for on it.
+/// asks for on it: the adapter `WGPU_ADAPTER_NAME` names (a part of its name
+/// will do), on a machine with more than one, or the default one if it names
+/// none.
 pub(crate) async fn request<A: App>(
     instance: wgpu::Instance,
     surface: &wgpu::Surface<'_>,
     app: &A,
 ) -> Result<Gpu> {
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(surface),
-            ..Default::default()
-        })
+    let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, Some(surface))
         .await
         .map_err(|e| anyhow!("no graphics adapter can draw to this window: {e}"))?;
     let descriptor = app.device_descriptor(&adapter);

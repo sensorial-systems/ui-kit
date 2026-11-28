@@ -51,7 +51,9 @@ impl Snapshot {
 /// one's pixels: RGBA, 8 bits a channel, row after row.
 pub fn render<A: App>(app: &mut A, snapshot: Snapshot) -> Result<Vec<u8>> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    // The adapter `WGPU_ADAPTER_NAME` names (a part of its name will do), on a
+    // machine with more than one; the default one if it names none.
+    let adapter = pollster::block_on(wgpu::util::initialize_adapter_from_env_or_default(&instance, None))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&app.device_descriptor(&adapter)))?;
     let gpu = Gpu {
         instance: instance.into(),
@@ -169,7 +171,7 @@ impl std::fmt::Display for Timings {
 pub fn bench<A: App>(app: &mut A, snapshot: Snapshot, warmup: u32) -> Result<Timings> {
     use std::time::Instant;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let adapter = pollster::block_on(wgpu::util::initialize_adapter_from_env_or_default(&instance, None))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&app.device_descriptor(&adapter)))?;
     let gpu = Gpu {
         instance: instance.into(),
