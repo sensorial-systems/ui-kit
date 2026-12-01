@@ -155,7 +155,7 @@ pub fn choose_backend(property: &str) {
     let chip = vulkan_adapter();
     let gl = match forced.as_deref() {
         Some(backend) => backend.eq_ignore_ascii_case("gl"),
-        None => chip.as_deref().is_some_and(crate::gpu::vulkan_crashes),
+        None => chip.as_deref().is_some_and(|chip| crate::gpu::vulkan_crashes(chip, android_api())),
     };
     let chip = chip.as_deref().unwrap_or("no Vulkan adapter");
     let why = if forced.is_some() { format!("as {property} says") } else { "for this chip".into() };
@@ -177,6 +177,11 @@ fn vulkan_adapter() -> Option<String> {
     let instance = wgpu::Instance::new(descriptor);
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
     adapters.first().map(|a| a.get_info().name)
+}
+
+/// The phone's Android API level (`ro.build.version.sdk`); 0 if unreadable.
+fn android_api() -> u32 {
+    system_property("ro.build.version.sdk").and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
 
 /// An Android system property (`getprop`), if it is set.

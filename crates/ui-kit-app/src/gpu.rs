@@ -57,16 +57,24 @@ pub(crate) async fn request<A: App>(
 }
 
 /// Whether the Vulkan driver of the GPU named `name` (as its adapter calls
-/// itself) crashes compiling ordinary pipelines, so that it is drawn with
-/// OpenGL ES instead (`android::choose_backend`).
+/// itself), on a phone running Android API level `android_api`, crashes
+/// compiling ordinary pipelines, so that it is drawn with OpenGL ES instead
+/// (`android::choose_backend`).
 ///
 /// PowerVR's Rogue GE8xxx (GE8320 in MediaTek's Helio P35, GE8322 in
 /// Unisoc's SC9863A: the cheapest Redmi, POCO, Galaxy A0x, Itel and ZTE
 /// phones) segfault in their own `vulkan.*.so` inside
 /// `vkCreateGraphicsPipelines`. Their OpenGL ES 3.2 drivers compile the
 /// same shaders, by way of GLSL.
-pub fn vulkan_crashes(name: &str) -> bool {
-    name.contains("PowerVR Rogue GE8")
+///
+/// Adreno's Vulkan drivers of Android 9 (API 28, from 2018 and early 2019)
+/// fail them too: the Pixel 3's (Adreno 630) refuses a shader, and wgpu
+/// takes the device as lost, so that nothing is drawn again; the AQUOS
+/// sense2's (Adreno 506) segfaults in its shader linker inside
+/// `vkCreateComputePipelines`. Their OpenGL ES drivers draw. Android 10's
+/// and later Adreno drivers are newer and draw with Vulkan.
+pub fn vulkan_crashes(name: &str, android_api: u32) -> bool {
+    name.contains("PowerVR Rogue GE8") || (name.contains("Adreno") && android_api <= 28)
 }
 
 /// Set by [`survive_out_of_memory`]'s handler, read by [`Pace`].
@@ -160,11 +168,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_rogue_ge8_chips_are_kept_off_vulkan() {
-        assert!(vulkan_crashes("PowerVR Rogue GE8320"));
-        assert!(vulkan_crashes("PowerVR Rogue GE8322"));
-        assert!(!vulkan_crashes("PowerVR B-Series BXM-8-256"));
-        assert!(!vulkan_crashes("Mali-G615 MC2"));
-        assert!(!vulkan_crashes("Adreno (TM) 610"));
+    fn only_the_rogue_ge8_chips_and_android_9_adrenos_are_kept_off_vulkan() {
+        assert!(vulkan_crashes("PowerVR Rogue GE8320", 31));
+        assert!(vulkan_crashes("PowerVR Rogue GE8322", 33));
+        assert!(!vulkan_crashes("PowerVR B-Series BXM-8-256", 34));
+        assert!(!vulkan_crashes("Mali-G615 MC2", 34));
+        assert!(!vulkan_crashes("Mali-G72", 28));
+        assert!(vulkan_crashes("Adreno (TM) 630", 28));
+        assert!(vulkan_crashes("Adreno (TM) 506", 28));
+        assert!(!vulkan_crashes("Adreno (TM) 630", 29));
+        assert!(!vulkan_crashes("Adreno (TM) 610", 30));
     }
 }
