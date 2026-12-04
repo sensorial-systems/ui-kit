@@ -26,6 +26,7 @@ mod morph_reel;
 mod navigation;
 mod pipeline;
 pub mod popup;
+mod radial_menu;
 mod segmented_bar;
 mod table;
 pub mod theme;
@@ -69,6 +70,7 @@ pub use menu::{popup_height, search_matches, Dropdown, Menu, MenuItem, MenuLayou
 pub use morph_reel::{fill_mesh, paint_scene, stroke_mesh, MorphReel};
 pub use navigation::{Sidebar, SidebarItem};
 pub use pipeline::{PipelineBoard, PipelineCard, PipelineColumn, PipelineResponse, PipelineState};
+pub use radial_menu::{RadialIcon, RadialItem, RadialMenu, RadialMenuResponse};
 pub use segmented_bar::{BarSegment, SegmentedBar};
 pub use table::{
     SortDirection, Table, TableCell, TableColumn, TableOptions, TableResponse, TableSort,
