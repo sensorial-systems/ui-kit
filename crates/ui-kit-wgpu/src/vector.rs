@@ -3,10 +3,10 @@
 //!
 //! Compose it with the standard renderer:
 //! `WgpuRenderer::with_custom(gpu, format, VectorRenderer::new(gpu, format))`.
+use crate::gather::{HEAD, MESHES};
 use crate::{CommandRenderer, GpuContext, TargetInfo, WgpuFrame};
 use anyhow::Result;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use ui_kit_core::{Material, Rect};
 use ui_kit_immediate::vector::{COLORED_TRIANGLES, DOTS, TRIANGLES};
@@ -55,8 +55,10 @@ struct Draw {
 /// mesh's vertices keep only whether they are covered, in their alpha: its
 /// colour is the command's.
 struct Fringed {
-    parameters: Vec<u32>,
+    parameters: Vec<f32>,
     colored: bool,
+    /// Whether its vertices' colours are linear, for a linear target.
+    linear: bool,
     vertices: Vec<[f32; 6]>,
     used: u64,
 }
@@ -255,44 +257,77 @@ struct Vertex {
         parameters: &[f32],
         colored: bool,
     ) -> Result<u32> {
+        let clip = command.clip.unwrap_or(screen(target)).intersect(screen(target));
+        let Some(scissor) = scissor(clip, target) else {
+            return Ok(self.push(false, 0, (0, 0, 0, 0)));
+        };
+        let start = self.pending.triangles.len();
+        self.add_mesh(target, (command.rect.x, command.rect.y), command.style.fill, parameters, colored)?;
+        let count = self.pending.triangles.len() - start;
+        Ok(self.push(false, count as u32, scissor))
+    }
+
+    /// Queue meshes gathered into one command, drawn at once.
+    fn queue_meshes(&mut self, target: TargetInfo, command: &DrawCommand, parameters: &[f32]) -> Result<u32> {
+        let clip = command.clip.unwrap_or(screen(target)).intersect(screen(target));
+        let Some(scissor) = scissor(clip, target) else {
+            return Ok(self.push(false, 0, (0, 0, 0, 0)));
+        };
+        let start = self.pending.triangles.len();
+        let mut rest = parameters;
+        while rest.len() >= HEAD {
+            let (head, after) = rest.split_at(HEAD);
+            anyhow::ensure!(head[1] as usize <= after.len(), "invalid gathered meshes");
+            let (vertices, after) = after.split_at(head[1] as usize);
+            rest = after;
+            let fill = [head[4], head[5], head[6], head[7]];
+            self.add_mesh(target, (head[2], head[3]), fill, vertices, head[0] > 0.5)?;
+        }
+        let count = self.pending.triangles.len() - start;
+        Ok(self.push(false, count as u32, scissor))
+    }
+
+    /// Add a mesh standing at `at` to the vertices queued.
+    fn add_mesh(
+        &mut self,
+        target: TargetInfo,
+        at: (f32, f32),
+        mut fill: [f32; 4],
+        parameters: &[f32],
+        colored: bool,
+    ) -> Result<()> {
         anyhow::ensure!(
             parameters.len() % (if colored { 18 } else { 6 }) == 0
                 && parameters.iter().all(|v| v.is_finite()),
             "invalid triangle coordinates"
         );
-        let clip = command.clip.unwrap_or(screen(target)).intersect(screen(target));
-        let scissor = match scissor(clip, target) {
-            Some(scissor) if !parameters.is_empty() => scissor,
-            _ => return Ok(self.push(false, 0, (0, 0, 0, 0))),
-        };
+        if parameters.is_empty() {
+            return Ok(());
+        }
         let (w, h) = target.size;
         let linear_target = is_linear(target.format);
-        let fill = command.style.fill;
-        let (x, y) = (command.rect.x, command.rect.y);
-        let start = self.pending.triangles.len();
-        let mesh = fringed(&mut self.fringes, self.frame, parameters, colored);
-        self.pending.triangles.extend(mesh.iter().map(|v| {
-            let mut color = if colored {
-                [v[2], v[3], v[4], v[5]]
-            } else {
-                [fill[0], fill[1], fill[2], if v[5] > 0.0 { fill[3] } else { 0.0 }]
-            };
-            if linear_target {
-                for c in &mut color[..3] {
-                    *c = linear(*c);
-                }
+        if linear_target {
+            for c in &mut fill[..3] {
+                *c = linear(*c);
             }
-            [
-                (v[0] + x) / w as f32 * 2.0 - 1.0,
-                1.0 - (v[1] + y) / h as f32 * 2.0,
-                color[0],
-                color[1],
-                color[2],
-                color[3],
-            ]
-        }));
-        let count = self.pending.triangles.len() - start;
-        Ok(self.push(false, count as u32, scissor))
+        }
+        // Into clip space: scaled, then moved.
+        let scale = [2.0 / w as f32, -2.0 / h as f32];
+        let offset = [at.0 * scale[0] - 1.0, at.1 * scale[1] + 1.0];
+        let mesh = fringed(&mut self.fringes, self.frame, parameters, colored, linear_target);
+        let place = |v: &[f32; 6]| [v[0] * scale[0] + offset[0], v[1] * scale[1] + offset[1]];
+        if colored {
+            self.pending.triangles.extend(mesh.iter().map(|v| {
+                let [x, y] = place(v);
+                [x, y, v[2], v[3], v[4], v[5]]
+            }));
+        } else {
+            self.pending.triangles.extend(mesh.iter().map(|v| {
+                let [x, y] = place(v);
+                [x, y, fill[0], fill[1], fill[2], v[5] * fill[3]]
+            }));
+        }
+        Ok(())
     }
 
     /// Record a draw of the last `count` vertices queued.
@@ -311,6 +346,23 @@ struct Vertex {
     }
 }
 
+/// A mesh's hash, taken two numbers at a time: every mesh is hashed every
+/// frame, and the standard hasher was a tenth of a phone's frame. Meshes of
+/// the same hash are told apart in `fringed`.
+fn mesh_hash(parameters: &[f32], flags: u64) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mix = |h: u64, v: u64| (h.rotate_left(5) ^ v).wrapping_mul(K);
+    let mut hash = mix(flags, parameters.len() as u64);
+    let pairs = parameters.chunks_exact(2);
+    if let [last] = pairs.remainder() {
+        hash = mix(hash, last.to_bits() as u64);
+    }
+    for pair in pairs {
+        hash = mix(hash, (pair[0].to_bits() as u64) << 32 | pair[1].to_bits() as u64);
+    }
+    hash
+}
+
 /// The mesh `parameters` describe with its fringe, from the corner of its
 /// rect, found now if no recent frame asked for it.
 fn fringed<'a>(
@@ -318,17 +370,15 @@ fn fringed<'a>(
     frame: u64,
     parameters: &[f32],
     colored: bool,
+    linear_colors: bool,
 ) -> &'a [[f32; 6]] {
-    let mut hasher = DefaultHasher::new();
-    colored.hash(&mut hasher);
-    for v in parameters {
-        v.to_bits().hash(&mut hasher);
-    }
-    let bucket = fringes.entry(hasher.finish()).or_default();
+    // A plain mesh has no colours of its own.
+    let linear_colors = colored && linear_colors;
+    let bucket = fringes
+        .entry(mesh_hash(parameters, colored as u64 | (linear_colors as u64) << 1))
+        .or_default();
     let same = |entry: &Fringed| {
-        entry.colored == colored
-            && entry.parameters.len() == parameters.len()
-            && entry.parameters.iter().zip(parameters).all(|(a, b)| *a == b.to_bits())
+        entry.colored == colored && entry.linear == linear_colors && entry.parameters == parameters
     };
     let index = match bucket.iter().position(same) {
         Some(index) => index,
@@ -344,9 +394,17 @@ fn fringed<'a>(
                 })
                 .collect();
             antialias(&mut vertices);
+            if linear_colors {
+                for v in &mut vertices {
+                    for c in &mut v[2..5] {
+                        *c = linear(*c);
+                    }
+                }
+            }
             bucket.push(Fringed {
-                parameters: parameters.iter().map(|v| v.to_bits()).collect(),
+                parameters: parameters.to_vec(),
                 colored,
+                linear: linear_colors,
                 vertices,
                 used: frame,
             });
@@ -389,7 +447,7 @@ impl CommandRenderer for VectorRenderer {
         matches!(
             &command.style.material,
             Material::Custom { name, .. }
-                if name == DOTS || name == TRIANGLES || name == COLORED_TRIANGLES
+                if name == DOTS || name == TRIANGLES || name == COLORED_TRIANGLES || name == MESHES
         )
     }
 
@@ -399,6 +457,9 @@ impl CommandRenderer for VectorRenderer {
         };
         if name == DOTS {
             return self.queue_dots(target, command, parameters).map(Some);
+        }
+        if name == MESHES {
+            return self.queue_meshes(target, command, parameters).map(Some);
         }
         if name == TRIANGLES || name == COLORED_TRIANGLES {
             return self

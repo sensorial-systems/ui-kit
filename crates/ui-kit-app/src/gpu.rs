@@ -147,8 +147,16 @@ impl Pace {
     /// memory ([`survive_out_of_memory`]) counts as that many slow frames:
     /// the GPU is behind at once.
     pub fn wait(&mut self, device: &wgpu::Device) -> bool {
+        self.wait_for(device, None)
+    }
+
+    /// [`Pace::wait`] for what was submitted up to `submission` (all of it
+    /// if none): given the frame before last's, the next frame is made while
+    /// the GPU still draws the last, rather than the two taking turns, which
+    /// misses refreshes of the screen either would have made alone.
+    pub fn wait_for(&mut self, device: &wgpu::Device, submission: Option<wgpu::SubmissionIndex>) -> bool {
         let started = std::time::Instant::now();
-        let waited = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(self.wait) });
+        let waited = device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: Some(self.wait) });
         let starved = OUT_OF_MEMORY.swap(false, std::sync::atomic::Ordering::Relaxed);
         if starved {
             self.slow_frames = self.slow_frames.max(self.frames.saturating_sub(1));

@@ -237,6 +237,8 @@ impl<C: CommandRenderer> Presenter<C> {
                 let clipped = clip_to(&commands, part, screen, clear);
                 self.renderer.render(&mut { frame }, &clipped)?;
             }
+            // A phone's driver takes long over each step of a pass.
+            None if cfg!(target_os = "android") => self.renderer.render(&mut { frame }, &ui_kit_wgpu::gather(&commands))?,
             None => self.renderer.render(&mut { frame }, &commands)?,
         }
         let rounded = self.corner_radius > 0.0;
