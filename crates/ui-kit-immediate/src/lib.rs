@@ -1,4 +1,5 @@
 //! Immediate host: interaction state and rendering commands, independent of wgpu.
+pub mod audit;
 pub mod autoscroll;
 pub mod components;
 pub mod contacts;
