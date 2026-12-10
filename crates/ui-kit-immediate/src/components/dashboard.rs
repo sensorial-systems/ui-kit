@@ -8,7 +8,7 @@ use super::card::panel;
 use super::theme::{is_dark, rgb, with_alpha};
 use super::Label;
 use crate::icon::Icon;
-use crate::{vector, CursorIcon, Response, Ui};
+use crate::{vector, CursorIcon, Response, Strip, Ui};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
 
 /// A flat card: white on a light page (the page's surface on a dark one),
@@ -270,86 +270,106 @@ impl<'a> Stat<'a> {
         }
     }
 
-    /// How tall it is `width` wide.
-    pub fn height(&self, ui: &Ui, width: f32) -> f32 {
-        let label = clamp_lines(wrap(ui, &Self::caption(), self.label, width), 2).len() as f32;
-        let mut height = label * Self::LABEL_LINE + 2.0 + Self::VALUE;
-        if self.delta.is_some() {
-            height += 4.0 + Delta::HEIGHT;
+    /// Its lines `width` wide, top to bottom: each with the room left
+    /// above it, its height, and what it holds. [`Stat::height`] adds them
+    /// up and [`Stat::show`] draws them, so what it says it needs and what
+    /// it draws can't disagree.
+    fn lines(&self, ui: &Ui, width: f32) -> Vec<(f32, f32, StatLine<'a>)> {
+        let mut lines = vec![];
+        for text in clamp_lines(wrap(ui, &Self::caption(), self.label, width), 2) {
+            lines.push((0.0, Self::LABEL_LINE, StatLine::Label(text)));
+        }
+        lines.push((2.0, Self::VALUE, StatLine::Value));
+        if let Some(delta) = self.delta {
+            lines.push((4.0, Delta::HEIGHT, StatLine::Delta(delta)));
         }
         if let Some(note) = self.note {
-            let lines = clamp_lines(wrap(ui, &Self::small(), note, width), 4).len() as f32;
-            height += 6.0 + lines * Self::NOTE_LINE;
+            let note = clamp_lines(wrap(ui, &Self::small(), note, width), 4);
+            for (i, text) in note.into_iter().enumerate() {
+                let above = if i == 0 { 6.0 } else { 0.0 };
+                lines.push((above, Self::NOTE_LINE, StatLine::Note(text)));
+            }
         }
         let parts = self.shown_parts();
         if !parts.is_empty() {
-            height += 14.0 + Self::BAR + 6.0 + parts.len() as f32 * Self::PART;
+            lines.push((14.0, Self::BAR, StatLine::Bar));
+            for (i, part) in parts.iter().enumerate() {
+                let above = if i == 0 { 6.0 } else { 0.0 };
+                lines.push((above, Self::PART, StatLine::Part(part)));
+            }
         }
-        height
+        lines
     }
 
+    /// How tall it is `width` wide.
+    pub fn height(&self, ui: &Ui, width: f32) -> f32 {
+        self.lines(ui, width)
+            .iter()
+            .map(|(above, height, _)| above + height)
+            .sum()
+    }
+
+    /// Draws it inside `rect` and nowhere else: each line is cut from what
+    /// the lines above it left, and a line with no room left for it is left
+    /// out, with those after it, rather than drawn over what's below.
     pub fn show(&self, ui: &mut Ui, rect: Rect) {
-        let mut y = rect.y;
-        let label = clamp_lines(wrap(ui, &Self::caption(), self.label, rect.width), 2);
-        for line in &label {
-            Self::caption().ellipsis().show(
-                ui,
-                Rect::new(rect.x, y, rect.width, Self::LABEL_LINE),
-                line,
-            );
-            y += Self::LABEL_LINE;
-        }
-        y += 2.0;
-        Self::figure().ellipsis().show(
-            ui,
-            Rect::new(rect.x, y, rect.width, Self::VALUE),
-            self.value,
-        );
-        y += Self::VALUE;
-        if let Some(delta) = self.delta {
-            y += 4.0;
-            let row = Rect::new(rect.x, y, rect.width, Delta::HEIGHT);
-            delta.show(ui, row);
-            let used = delta.width(ui) + 6.0;
-            if let Some(against) = self.against {
-                let rest = row.width - used;
-                if Self::small().width(ui, against) <= rest {
-                    Self::small().show(ui, row.split_left(used, 0.0).1, against);
-                }
+        let mut column = Strip::column(rect, 0.0);
+        for (above, height, line) in self.lines(ui, rect.width) {
+            // Half a pixel of slack: given exactly its height, rounding in
+            // the cuts must not cost it its last line.
+            if column.remaining() + 0.5 < above + height {
+                break;
             }
-            y += Delta::HEIGHT;
-        }
-        if let Some(note) = self.note {
-            y += 6.0;
-            for line in clamp_lines(wrap(ui, &Self::small(), note, rect.width), 4) {
-                Self::small().ellipsis().show(
-                    ui,
-                    Rect::new(rect.x, y, rect.width, Self::NOTE_LINE),
-                    &line,
-                );
-                y += Self::NOTE_LINE;
-            }
-        }
-        let parts = self.shown_parts();
-        if parts.is_empty() {
-            return;
-        }
-        y += 14.0;
-        share_bar(ui, Rect::new(rect.x, y, rect.width, Self::BAR), parts);
-        y += Self::BAR + 6.0;
-        let value = Label::new().size(12.0).weight(500).align(TextAlign::Right);
-        for part in parts {
-            let row = Rect::new(rect.x, y, rect.width, Self::PART);
-            let width = (value.width(ui, &part.value) + 2.0).min(row.width * 0.6);
-            let (name, figure) = row.split_right(width, 8.0);
-            let (mark, words) = name.split_left(8.0, 6.0);
-            let center = Point::new(mark.x + 4.0, mark.y + mark.height / 2.0);
-            vector::circle(ui, center, 3.5, part.color);
-            Self::small().ellipsis().show(ui, words, &part.label);
-            value.show(ui, figure, &part.value);
-            y += Self::PART;
+            column.skip_leading(above);
+            let place = column.leading(height);
+            self.draw(ui, place, line);
         }
     }
+
+    /// Draws `line` in `place`.
+    fn draw(&self, ui: &mut Ui, place: Rect, line: StatLine) {
+        match line {
+            StatLine::Label(text) => Self::caption().ellipsis().show(ui, place, &text),
+            StatLine::Value => Self::figure().ellipsis().show(ui, place, self.value),
+            StatLine::Delta(delta) => {
+                delta.show(ui, place);
+                let used = delta.width(ui) + 6.0;
+                if let Some(against) = self.against {
+                    if Self::small().width(ui, against) <= place.width - used {
+                        Self::small().show(ui, place.split_left(used, 0.0).1, against);
+                    }
+                }
+            }
+            StatLine::Note(text) => Self::small().ellipsis().show(ui, place, &text),
+            StatLine::Bar => share_bar(ui, place, self.shown_parts()),
+            StatLine::Part(part) => {
+                let value = Label::new().size(12.0).weight(500).align(TextAlign::Right);
+                let width = (value.width(ui, &part.value) + 2.0).min(place.width * 0.6);
+                let (name, figure) = place.split_right(width, 8.0);
+                let (mark, words) = name.split_left(8.0, 6.0);
+                let center = Point::new(mark.x + 4.0, mark.y + mark.height / 2.0);
+                vector::circle(ui, center, 3.5, part.color);
+                Self::small().ellipsis().show(ui, words, &part.label);
+                value.show(ui, figure, &part.value);
+            }
+        }
+    }
+}
+
+/// One line of a [`Stat`].
+enum StatLine<'a> {
+    /// A line of what the figure is.
+    Label(String),
+    /// The figure, large.
+    Value,
+    /// How it moved, and against what where that fits.
+    Delta(Delta<'a>),
+    /// A line of the note.
+    Note(String),
+    /// The parts end to end.
+    Bar,
+    /// A part: its mark, whose it is, and its figure.
+    Part(&'a StatPart),
 }
 
 /// Parts laid end to end across `rect`, each as wide as its share, a
@@ -1307,6 +1327,84 @@ mod tests {
         assert_eq!(grid.columns(340.0, 6), 1);
         assert_eq!(StatGrid::new(150.0).columns(348.0, 6), 2);
         assert_eq!(StatGrid::new(150.0).columns(348.0, 1), 1);
+    }
+
+    fn full_stat(parts: &[StatPart]) -> Stat<'_> {
+        Stat::new("Monthly active players across every region", "1,284,019")
+            .delta(Delta::new("12.4%").rising(true).good(true))
+            .against("vs. the 30 days before")
+            .note("Counted once per account, whatever the device; trials are left out.")
+            .parts(parts)
+    }
+
+    fn parts() -> Vec<StatPart> {
+        let color = [0.2, 0.4, 0.9, 1.0];
+        vec![
+            StatPart::new("Desktop", color, 3.0, "612,400"),
+            StatPart::new("Mobile", color, 2.0, "498,100"),
+            StatPart::new("Console", color, 1.0, "173,519"),
+        ]
+    }
+
+    /// What `stat` draws in `rect`.
+    fn drawn(stat: &Stat, rect: Rect) -> Vec<crate::DrawCommand> {
+        let mut ui = Ui::default();
+        ui.begin(Input {
+            viewport: Some(Rect::new(0.0, 0.0, 800.0, 2000.0)),
+            ..Default::default()
+        });
+        stat.show(&mut ui, rect);
+        let commands = ui.commands.clone();
+        let _ = ui.end();
+        commands
+    }
+
+    fn inside(inner: Rect, outer: Rect) -> bool {
+        inner.x >= outer.x - 0.01
+            && inner.y >= outer.y - 0.01
+            && inner.right() <= outer.right() + 0.01
+            && inner.bottom() <= outer.bottom() + 0.01
+    }
+
+    #[test]
+    fn a_stat_given_its_height_draws_every_line_inside_it() {
+        let parts = parts();
+        let stat = full_stat(&parts);
+        for width in [120.0, 200.0, 360.0] {
+            let height = stat.height(&Ui::default(), width);
+            let rect = Rect::new(10.0, 20.0, width, height);
+            let commands = drawn(&stat, rect);
+            for c in &commands {
+                assert!(inside(c.rect, rect), "{:?} outside {:?}", c.rect, rect);
+            }
+            for part in &parts {
+                assert!(
+                    commands.iter().any(|c| c.text == part.value),
+                    "{width}: {}",
+                    part.value
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stat_short_of_room_leaves_lines_out_rather_than_overflow() {
+        let parts = parts();
+        let stat = full_stat(&parts);
+        let full = stat.height(&Ui::default(), 200.0);
+        for height in [0.0, 30.0, 80.0, full / 2.0, full - 1.0] {
+            let rect = Rect::new(10.0, 20.0, 200.0, height);
+            let commands = drawn(&stat, rect);
+            for c in &commands {
+                assert!(
+                    inside(c.rect, rect),
+                    "{height}: {:?} outside {:?}",
+                    c.rect,
+                    rect
+                );
+            }
+            assert!(!commands.iter().any(|c| c.text == "173,519"), "{height}");
+        }
     }
 
     #[test]
