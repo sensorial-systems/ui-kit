@@ -215,9 +215,11 @@ fn wrapped_ink(command: &DrawCommand, lines: usize, width: f32) -> Rect {
 /// frame's own layout measured and broke them. Text that wraps is broken
 /// into lines as the renderer breaks it, and
 /// spills when its lines are taller than its box; text that ends in an
-/// ellipsis never spills; text that's clipped spills when it's wider. A
-/// command is text if `is_text` says so of its kind (ui-kit's own are
-/// "label" and "text").
+/// ellipsis never spills; text that's clipped spills when it's wider. Text
+/// whose box a view cuts is scrolled in that view, not spilt: what's cut
+/// off is a scroll away (and text whose box runs off the page is found by
+/// [`boxes`]). A command is text if `is_text` says so of its kind (ui-kit's
+/// own are "label" and "text"; a button's label is text too).
 pub fn texts(commands: &[DrawCommand], rule: TextRule, ui: &Ui, is_text: impl Fn(&str) -> bool) -> Vec<Fault> {
     let measure = |text: &str, style: &Style| ui.text_width(text, style);
     let mut faults = Vec::new();
@@ -262,7 +264,18 @@ pub fn texts(commands: &[DrawCommand], rule: TextRule, ui: &Ui, is_text: impl Fn
             },
             None => lies,
         };
-        let cut = (lies.width - shown.width).max(lies.height - shown.height);
+        let scrolled = command.clip.is_some_and(|clip| {
+            let r = command.rect;
+            r.x < clip.x - rule.slack
+                || r.y < clip.y - rule.slack
+                || r.right() > clip.right() + rule.slack
+                || r.bottom() > clip.bottom() + rule.slack
+        });
+        let cut = if scrolled {
+            0.0
+        } else {
+            (lies.width - shown.width).max(lies.height - shown.height)
+        };
         let by = over.max(cut);
         if by > rule.spill {
             faults.push(Fault::Spills { text: text.into(), by, at: lies });
@@ -280,6 +293,145 @@ pub fn texts(commands: &[DrawCommand], rule: TextRule, ui: &Ui, is_text: impl Fn
             }
         }
         seen.push((command, shown));
+    }
+    faults
+}
+
+/// What is wrong with where a frame's boxes are: its controls and the
+/// panels they sit on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoxFault {
+    /// Two boxes cross: they share room and neither holds the other -- a
+    /// control run out of its card into what's after it.
+    Cross { a: String, b: String, shared: Rect },
+    /// A box under one drawn after it that holds it: hidden, not set on
+    /// it as a control is on its card -- what overflows a card wholly into
+    /// the next.
+    Covered { under: String, over: String, at: Rect },
+    /// Past the side or the end of the page by this much, with nothing but
+    /// the page to cut it: out of reach, as the page doesn't scroll there.
+    /// (A box a view of its own cuts is scrolled in that view, not lost.)
+    OffPage { name: String, by: f32, at: Rect },
+    /// Text given no room: squeezed out by what's beside it.
+    NoRoom { name: String, at: Rect },
+}
+
+impl std::fmt::Display for BoxFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BoxFault::Cross { a, b, shared } => write!(
+                f,
+                "{a} crosses {b} at {:.0}, {:.0} ({:.0} x {:.0})",
+                shared.x, shared.y, shared.width, shared.height
+            ),
+            BoxFault::Covered { under, over, at } => write!(
+                f,
+                "{under} is under {over} at {:.0}, {:.0}",
+                at.x, at.y
+            ),
+            BoxFault::OffPage { name, by, at } => write!(
+                f,
+                "{name} runs {by:.0} off the page at {:.0}, {:.0}",
+                at.x, at.y
+            ),
+            BoxFault::NoRoom { name, at } => {
+                write!(f, "{name} is given no room at {:.0}, {:.0}", at.x, at.y)
+            }
+        }
+    }
+}
+
+/// A box narrower or shorter than this is a mark -- a dot, a checker cell
+/// behind a colour, a slider's track -- not a control, and isn't looked at.
+const MARK: f32 = 12.0;
+
+/// A box's name in a fault: its kind, and its text where it has one.
+fn box_name(command: &DrawCommand) -> String {
+    if command.text.is_empty() {
+        format!("{} {:.0}x{:.0}", command.kind, command.rect.width, command.rect.height)
+    } else {
+        format!("{} \"{}\"", command.kind, command.text)
+    }
+}
+
+/// The faults in where a frame's boxes are, on a `page` -- as wide as the
+/// screen and as long as all of it, where it is now scrolled to -- and in
+/// text given no room or run off the page. A command is a box if `is_box` says so of
+/// its kind (ui-kit's controls and panels draw as "button", "text_input"
+/// and "panel"); one filled and stroked fainter than `rule.min_alpha`, or
+/// smaller than a control is (12 each way), is not looked at. Of two boxes on the same layer sharing more than
+/// `rule.slack` each way of what's shown of them, the one drawn after sits
+/// on the one before (a control on its card) if the first holds it; the
+/// first is covered if the later holds it, however faint; and they cross
+/// if neither holds the other.
+pub fn boxes(
+    commands: &[DrawCommand],
+    rule: TextRule,
+    page: Rect,
+    is_box: impl Fn(&str) -> bool,
+) -> Vec<BoxFault> {
+    let slack = rule.slack;
+    let mut faults = Vec::new();
+    for command in commands {
+        let r = command.rect;
+        if !command.text.trim().is_empty() && (r.width < 1.0 || r.height < 1.0) {
+            faults.push(BoxFault::NoRoom { name: box_name(command), at: r });
+        }
+    }
+    let seen: Vec<(&DrawCommand, Rect)> = commands
+        .iter()
+        .filter(|c| is_box(&c.kind))
+        .filter(|c| c.style.fill[3].max(c.style.stroke[3]) >= rule.min_alpha)
+        .filter(|c| c.rect.width >= MARK && c.rect.height >= MARK)
+        .map(|c| (c, c.clip.map_or(c.rect, |clip| c.rect.intersect(clip))))
+        .collect();
+    let placed = commands.iter().filter(|c| {
+        let text = !c.text.trim().is_empty() && c.style.foreground[3] >= rule.min_alpha;
+        text || seen.iter().any(|(b, _)| std::ptr::eq(*b, *c))
+    });
+    for command in placed {
+        let r = command.rect;
+        // Past each side of the page, where nothing inside it cuts it there.
+        let clip = command.clip.unwrap_or(page);
+        let past = [
+            (page.x - r.x, clip.x <= page.x + slack),
+            (r.right() - page.right(), clip.right() >= page.right() - slack),
+            (page.y - r.y, clip.y <= page.y + slack),
+            (r.bottom() - page.bottom(), clip.bottom() >= page.bottom() - slack),
+        ];
+        let by = past
+            .iter()
+            .filter(|(by, lost)| *by > slack && *lost)
+            .map(|(by, _)| *by)
+            .fold(0.0, f32::max);
+        if by > 0.0 {
+            faults.push(BoxFault::OffPage { name: box_name(command), by, at: r });
+        }
+    }
+    let holds = |outer: Rect, inner: Rect| {
+        inner.x >= outer.x - slack
+            && inner.y >= outer.y - slack
+            && inner.right() <= outer.right() + slack
+            && inner.bottom() <= outer.bottom() + slack
+    };
+    // `a` is drawn before `b`.
+    for (i, (a, a_shown)) in seen.iter().enumerate() {
+        for (b, b_shown) in &seen[i + 1..] {
+            if a.layer != b.layer {
+                continue;
+            }
+            let Some(shared) = shared(*a_shown, *b_shown, slack) else {
+                continue;
+            };
+            if holds(*a_shown, *b_shown) {
+                continue;
+            }
+            if holds(*b_shown, *a_shown) {
+                faults.push(BoxFault::Covered { under: box_name(a), over: box_name(b), at: shared });
+                continue;
+            }
+            faults.push(BoxFault::Cross { a: box_name(a), b: box_name(b), shared });
+        }
     }
     faults
 }
@@ -416,8 +568,9 @@ mod tests {
     }
 
     #[test]
-    fn text_cut_by_its_clip_spills() {
-        let mut cut = label("START", Rect::new(0.0, 0.0, 80.0, 20.0), 12.0);
+    fn text_cut_by_its_clip_past_its_box_spills() {
+        let mut cut = label("START", Rect::new(0.0, 0.0, 20.0, 20.0), 12.0);
+        cut.style.overflow = TextOverflow::Clip;
         cut.clip = Some(Rect::new(0.0, 0.0, 20.0, 20.0));
         let found = faults(&[cut]);
         assert!(matches!(found[..], [Fault::Spills { by, .. }] if (by - 10.0).abs() < 0.01), "{found:?}");
@@ -457,5 +610,96 @@ mod tests {
         let mut gone = label("HARLEY DAVIDSON SHOVEL", Rect::new(0.0, 0.0, 100.0, 20.0), 14.0);
         gone.style.foreground[3] = 0.05;
         assert_eq!(faults(&[gone]), []);
+    }
+
+    /// A box of `kind` named `text`, filled opaque, at `rect`, cut by `clip`.
+    fn boxed(kind: &'static str, text: &str, rect: Rect, clip: Option<Rect>) -> DrawCommand {
+        let mut command = label(text, rect, 12.0);
+        command.kind = kind.into();
+        command.style.fill = [1.0; 4];
+        command.clip = clip;
+        command
+    }
+
+    const PAGE: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 600.0,
+    };
+
+    fn misplaced(commands: &[DrawCommand]) -> Vec<String> {
+        boxes(commands, TextRule::default(), PAGE, |kind| kind != "label")
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_control_on_its_card_is_clear() {
+        let card = boxed("panel", "", Rect::new(20.0, 20.0, 300.0, 200.0), None);
+        let button = boxed("button", "Save", Rect::new(40.0, 40.0, 100.0, 36.0), None);
+        assert_eq!(misplaced(&[card, button]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_control_run_out_of_its_card_crosses_it() {
+        let card = boxed("panel", "", Rect::new(20.0, 20.0, 300.0, 200.0), None);
+        let button = boxed("button", "Save", Rect::new(40.0, 200.0, 100.0, 36.0), None);
+        assert_eq!(misplaced(&[card, button]).len(), 1);
+    }
+
+    #[test]
+    fn a_control_under_the_next_card_is_covered() {
+        let button = boxed("button", "Save", Rect::new(40.0, 240.0, 100.0, 36.0), None);
+        let mut next = boxed("panel", "", Rect::new(20.0, 230.0, 300.0, 200.0), None);
+        next.style.fill = [1.0, 1.0, 1.0, 0.4];
+        let found = misplaced(&[button, next]);
+        assert!(found[0].contains("is under"), "{found:?}");
+    }
+
+    #[test]
+    fn a_control_past_the_page_is_lost_but_one_scrolled_in_a_view_is_not() {
+        let screen = Some(PAGE);
+        let lost = boxed("button", "Delete", Rect::new(360.0, 40.0, 100.0, 36.0), screen);
+        let found = misplaced(&[lost]);
+        assert!(found[0].contains("60 off the page"), "{found:?}");
+        let view = Some(Rect::new(20.0, 20.0, 300.0, 200.0));
+        let scrolled = boxed("button", "Delete", Rect::new(360.0, 40.0, 100.0, 36.0), view);
+        assert_eq!(misplaced(&[scrolled]), Vec::<String>::new());
+        let below = boxed("button", "Toast", Rect::new(40.0, 590.0, 100.0, 36.0), screen);
+        assert_eq!(misplaced(&[below]).len(), 1, "past the end of the page");
+    }
+
+    #[test]
+    fn text_squeezed_to_nothing_is_given_no_room() {
+        let squeezed = label("Compact", Rect::new(320.0, 40.0, 0.0, 28.0), 12.0);
+        let found = misplaced(&[squeezed]);
+        assert!(found[0].contains("no room"), "{found:?}");
+    }
+
+    #[test]
+    fn marks_smaller_than_a_control_are_not_looked_at() {
+        let track = boxed("panel", "", Rect::new(20.0, 20.0, 200.0, 6.0), None);
+        let knob = boxed("panel", "", Rect::new(60.0, 16.0, 14.0, 14.0), None);
+        assert_eq!(misplaced(&[track, knob]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn text_scrolled_partly_out_of_its_view_is_not_spilt_but_off_the_page_is_lost() {
+        let view = Rect::new(20.0, 20.0, 200.0, 40.0);
+        let mut scrolled = label("Documentation", Rect::new(180.0, 30.0, 120.0, 20.0), 12.0);
+        scrolled.clip = Some(view);
+        assert_eq!(faults(&[scrolled.clone()]), []);
+        // Its box inside the view, the text run past it: spilt.
+        let mut spilt = label("Documentation", Rect::new(30.0, 30.0, 40.0, 20.0), 12.0);
+        spilt.style.overflow = TextOverflow::Clip;
+        spilt.clip = Some(view);
+        assert_eq!(faults(&[spilt]).len(), 1);
+        // Its box run off the page: lost.
+        let mut off = label("Documentation", Rect::new(360.0, 30.0, 120.0, 20.0), 12.0);
+        off.clip = Some(PAGE);
+        let found = misplaced(&[off]);
+        assert!(found[0].contains("off the page"), "{found:?}");
     }
 }

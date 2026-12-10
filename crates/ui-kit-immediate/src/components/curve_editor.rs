@@ -847,11 +847,25 @@ impl<'a> CurveEditor<'a> {
                 1.0,
                 p.border,
             );
-            Label::muted().size(10.0).show(
-                ui,
-                Rect::new(x + 3.0, rect.y, 60.0, rect.height - 4.0),
-                &format_time(at, step),
-            );
+            // Cut from the ruler: after its tick, or before it where the
+            // ruler ends first.
+            let label = Label::muted().size(10.0);
+            let text = format_time(at, step);
+            let width = label.width(ui, &text) + 2.0;
+            let band = rect.split_bottom(4.0, 0.0).0;
+            let (before, after) = band.split_left(x - band.x, 0.0);
+            let room = if after.width >= width + 3.0 {
+                after.split_left(3.0, 0.0).1.split_left(width, 0.0).0
+            } else {
+                label.align(ui_kit_core::TextAlign::Right).show(
+                    ui,
+                    before.split_right(3.0, 0.0).0.split_right(width, 0.0).1,
+                    &text,
+                );
+                at += step;
+                continue;
+            };
+            label.show(ui, room, &text);
             at += step;
         }
 

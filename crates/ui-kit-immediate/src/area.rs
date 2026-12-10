@@ -431,6 +431,83 @@ fn float_rect(
     })
 }
 
+/// Items of their own widths side by side, run on to the next line where a
+/// line hasn't room for the next -- tags, chips, a row of buttons -- rather
+/// than squeezed out at its end. An item wider than a line has a line of
+/// its own, as wide as the line.
+#[derive(Clone, Copy, Debug)]
+pub struct Flow<'w> {
+    widths: &'w [f32],
+    line: f32,
+    gap: f32,
+    line_gap: f32,
+}
+
+impl<'w> Flow<'w> {
+    /// Items `widths` wide on lines `line` tall, `gap` apart either way.
+    pub fn new(widths: &'w [f32], line: f32, gap: f32) -> Self {
+        Self {
+            widths,
+            line,
+            gap,
+            line_gap: gap,
+        }
+    }
+
+    /// How far apart the lines are, if not `gap`.
+    pub fn line_gap(mut self, gap: f32) -> Self {
+        self.line_gap = gap;
+        self
+    }
+
+    /// How many items each line holds, `width` wide.
+    fn lines(&self, width: f32) -> Vec<usize> {
+        let mut lines = Vec::new();
+        let (mut count, mut used) = (0, 0.0);
+        for &item in self.widths {
+            let needed = if count == 0 {
+                item
+            } else {
+                used + self.gap + item
+            };
+            if count > 0 && needed > width + SLACK {
+                lines.push(count);
+                (count, used) = (1, item);
+            } else {
+                count += 1;
+                used = needed;
+            }
+        }
+        if count > 0 {
+            lines.push(count);
+        }
+        lines
+    }
+
+    /// How tall the items are `width` wide.
+    pub fn height(&self, width: f32) -> f32 {
+        let lines = self.lines(width).len().max(1) as f32;
+        lines * self.line + (lines - 1.0) * self.line_gap
+    }
+
+    /// Each item's room in `rect`, line by line from its top.
+    pub fn place(&self, rect: Rect) -> Vec<Rect> {
+        let mut rooms = Vec::with_capacity(self.widths.len());
+        let mut rest = rect;
+        let mut items = self.widths.iter();
+        for count in self.lines(rect.width) {
+            let (mut line, below) = rest.split_top(self.line, self.line_gap);
+            rest = below;
+            for &width in items.by_ref().take(count) {
+                let (room, after) = line.split_left(width, self.gap);
+                rooms.push(room);
+                line = after;
+            }
+        }
+        rooms
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,5 +637,21 @@ mod tests {
         assert_eq!(end.right(), view.rect().right());
         let short = view.scrolled(Axis::Horizontal, 60.0, 40.0).rect();
         assert_eq!(short, view.rect());
+    }
+
+    #[test]
+    fn a_flow_runs_on_to_the_next_line_rather_than_squeeze() {
+        let widths = [100.0, 100.0, 100.0];
+        let flow = Flow::new(&widths, 30.0, 10.0);
+        assert_eq!(flow.height(400.0), 30.0);
+        assert_eq!(flow.height(250.0), 70.0);
+        let rooms = flow.place(Rect::new(0.0, 0.0, 250.0, 70.0));
+        assert_eq!(rooms[1], Rect::new(110.0, 0.0, 100.0, 30.0));
+        assert_eq!(rooms[2], Rect::new(0.0, 40.0, 100.0, 30.0));
+        // Wider than the line: a line of its own, as wide as the line.
+        let wide = [300.0, 50.0];
+        let rooms = Flow::new(&wide, 30.0, 10.0).place(Rect::new(0.0, 0.0, 200.0, 70.0));
+        assert_eq!(rooms[0].width, 200.0);
+        assert_eq!(rooms[1].y, 40.0);
     }
 }

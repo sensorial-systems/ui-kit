@@ -22,14 +22,14 @@
 5 crates/ui-kit-immediate/src/components/charts.rs
 2 crates/ui-kit-immediate/src/components/color_picker.rs
 1 crates/ui-kit-immediate/src/components/containers.rs
-7 crates/ui-kit-immediate/src/components/curve_editor.rs
+6 crates/ui-kit-immediate/src/components/curve_editor.rs
 28 crates/ui-kit-immediate/src/components/dashboard.rs
 3 crates/ui-kit-immediate/src/components/feedback.rs
 7 crates/ui-kit-immediate/src/components/graph.rs
 3 crates/ui-kit-immediate/src/components/input.rs
 5 crates/ui-kit-immediate/src/components/instruments.rs
 3 crates/ui-kit-immediate/src/components/job_list.rs
-5 crates/ui-kit-immediate/src/components/menu.rs
+3 crates/ui-kit-immediate/src/components/menu.rs
 4 crates/ui-kit-immediate/src/components/morph_reel.rs
 2 crates/ui-kit-immediate/src/components/navigation.rs
 3 crates/ui-kit-immediate/src/components/pipeline.rs

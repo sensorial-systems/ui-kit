@@ -59,7 +59,7 @@ pub mod xy_graph {
 }
 // Everything else the immediate layer has: widgets, theming, input and
 // output types, accessibility and the test harness.
-pub use area::{Area, Column, Side};
+pub use area::{Area, Column, Flow, Side};
 pub use autoscroll::Autoscroll;
 pub use combobox::Combobox;
 pub use contacts::{Contact, ContactEvent, ContactId, Contacts, Tap};

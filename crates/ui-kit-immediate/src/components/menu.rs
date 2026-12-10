@@ -2,9 +2,15 @@
 //! and a [`Select`](super::Select)-style dropdown of choices.
 use super::button::{Button, ButtonVariant};
 use super::card::{panel, popup_surface};
+use super::side_scroll::SideScroll;
 use crate::icon::Icon;
-use crate::{Insets, Key, Layer, Stack, Strip, Ui};
-use ui_kit_core::Rect;
+use crate::{Area, Insets, Key, Layer, Stack, Strip, Ui};
+use ui_kit_core::{Point, Rect};
+
+/// How tall a menu bar's items are, and how far a bar's scrollbar keeps
+/// from its bottom.
+const BAR_HEIGHT: f32 = 38.0;
+const BAR_MARGIN: f32 = 4.0;
 
 /// An entry in a [`Menu`]: a leaf that is chosen, or a parent whose children
 /// open beside it.
@@ -130,6 +136,18 @@ impl<'a> Menu<'a> {
         }
     }
 
+    /// How tall the menu is `width` wide: a bar too narrow for its items
+    /// scrolls sideways, with a scrollbar under them.
+    pub fn height(&self, ui: &Ui, width: f32) -> f32 {
+        match self.layout {
+            MenuLayout::Horizontal if self.extent(ui) > width + 0.5 => {
+                BAR_HEIGHT + SideScroll::bar_room(true) + BAR_MARGIN
+            }
+            MenuLayout::Horizontal => BAR_HEIGHT,
+            MenuLayout::Vertical => self.extent(ui),
+        }
+    }
+
     fn item_width(&self, ui: &Ui, index: usize) -> f32 {
         if let Some(width) = self.widths.and_then(|w| w.get(index)) {
             return *width;
@@ -150,53 +168,75 @@ impl<'a> Menu<'a> {
         // The top-level items, and where each one's children open.
         let mut anchors = Vec::with_capacity(self.items.len());
         let vertical = self.layout == MenuLayout::Vertical;
-        let mut row = Strip::row(rect, 6.0);
+        // A bar too narrow for its items scrolls sideways rather than
+        // squeeze the last ones out; the scroll is kept under its id.
+        let extent = self.extent(ui);
+        let scrolls = !vertical && extent > rect.width + 0.5;
+        let mut view = Area::root(if scrolls {
+            rect.inset_by(Insets::new(0.0, 0.0, 0.0, BAR_MARGIN))
+        } else {
+            rect
+        });
+        let bar = scrolls.then(|| SideScroll::take_bar(&mut view)).flatten();
+        let room = view.rect();
+        let content = if scrolls { extent } else { room.width };
+        let key = format!("{id}-scroll");
+        let mut scroll: SideScroll = ui.data(&key).unwrap_or_default();
+        scroll.follow(ui, room, content);
+        let bar_rect = scroll.content(&view, content).rect();
+        let mut row = Strip::row(bar_rect, 6.0);
         let mut column = Stack::new(rect.inset_by(Insets::symmetric(0.0, PADDING)), ROW_GAP);
-        for (i, item) in self.items.iter().enumerate() {
-            let slot = if vertical {
-                column.row(38.0)
-            } else {
-                row.leading(self.item_width(ui, i))
-            };
-            let open = state.open.first() == Some(&i);
-            let mut button = Button::new(&item.label)
-                .variant(if open {
-                    ButtonVariant::Secondary
+        view.canvas(ui, |ui, _| {
+            for (i, item) in self.items.iter().enumerate() {
+                let slot = if vertical {
+                    column.row(38.0)
                 } else {
-                    ButtonVariant::Text
-                })
-                .align(if vertical {
-                    ui_kit_core::TextAlign::Left
-                } else {
-                    ui_kit_core::TextAlign::Center
-                });
-            if !item.children.is_empty() {
-                button = button.trailing(if vertical {
-                    Icon::ChevronRight
-                } else {
-                    Icon::ChevronDown
-                });
-            }
-            let response = button.show(ui, &format!("{id}-{i}"), slot);
-            if response.clicked {
-                if item.children.is_empty() {
-                    chosen = Some(item.id.clone());
-                    state.close();
-                } else if open {
-                    state.close();
-                } else {
+                    row.leading(self.item_width(ui, i))
+                };
+                let open = state.open.first() == Some(&i);
+                let mut button = Button::new(&item.label)
+                    .variant(if open {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Text
+                    })
+                    .align(if vertical {
+                        ui_kit_core::TextAlign::Left
+                    } else {
+                        ui_kit_core::TextAlign::Center
+                    });
+                if !item.children.is_empty() {
+                    button = button.trailing(if vertical {
+                        Icon::ChevronRight
+                    } else {
+                        Icon::ChevronDown
+                    });
+                }
+                let response = button.show(ui, &format!("{id}-{i}"), slot);
+                if response.clicked {
+                    if item.children.is_empty() {
+                        chosen = Some(item.id.clone());
+                        state.close();
+                    } else if open {
+                        state.close();
+                    } else {
+                        state.open = vec![i];
+                    }
+                } else if response.hovered && state.is_open() && !open && !item.children.is_empty() {
+                    // Moving along an open menu bar follows the pointer.
                     state.open = vec![i];
                 }
-            } else if response.hovered && state.is_open() && !open && !item.children.is_empty() {
-                // Moving along an open menu bar follows the pointer.
-                state.open = vec![i];
+                anchors.push(if vertical {
+                    Point::new(rect.right() + OFFSET, slot.y - PADDING)
+                } else {
+                    Point::new(slot.x, slot.bottom() + OFFSET)
+                });
             }
-            anchors.push(if vertical {
-                Rect::new(rect.right() + OFFSET, slot.y - PADDING, 0.0, 0.0)
-            } else {
-                Rect::new(slot.x, slot.bottom() + OFFSET, 0.0, 0.0)
-            });
+        });
+        if let Some(bar) = bar {
+            scroll.finish(ui, id, room, bar.rect(), content, false);
         }
+        ui.set_data(&key, scroll);
 
         // Each open level is a popup; its open child cascades beside it.
         let bounds = viewport(ui);
@@ -262,12 +302,7 @@ impl<'a> Menu<'a> {
                         }
                         // Where this row's children open, if it is (now) the open one.
                         if state.open.get(depth + 1) == Some(&j) {
-                            next_anchor = Some(Rect::new(
-                                popup.right() + OFFSET,
-                                slot.y - PADDING,
-                                0.0,
-                                0.0,
-                            ));
+                            next_anchor = Some(Point::new(popup.right() + OFFSET, slot.y - PADDING));
                         }
                     }
                 });
@@ -544,5 +579,28 @@ mod tests {
         assert!(state.is_open());
         click(&mut ui, &items, &mut state, Point::new(700.0, 500.0));
         assert!(!state.is_open());
+    }
+
+    #[test]
+    fn a_bar_too_narrow_for_its_items_scrolls_rather_than_squeeze_them() {
+        let items: Vec<MenuItem> = ["Home", "Products", "About", "Documentation"]
+            .iter()
+            .map(|label| MenuItem::new(label.to_lowercase(), *label))
+            .collect();
+        let widths = [112.0, 116.0, 76.0, 120.0];
+        let menu = Menu::horizontal(&items).widths(&widths);
+        let mut ui = Ui::default();
+        assert_eq!(menu.height(&ui, 600.0), BAR_HEIGHT);
+        let height = menu.height(&ui, 300.0);
+        assert!(height > BAR_HEIGHT, "room for a scrollbar");
+        ui.begin(Input::default());
+        menu.show(&mut ui, "menu", Rect::new(0.0, 0.0, 300.0, height), &mut MenuState::default());
+        let commands = ui.end().to_vec();
+        let last = commands
+            .iter()
+            .find(|c| c.text == "Documentation")
+            .expect("the last item is drawn");
+        assert_eq!(last.rect.width, 120.0, "at its own width, a scroll away");
+        assert_eq!(last.rect.height, BAR_HEIGHT);
     }
 }

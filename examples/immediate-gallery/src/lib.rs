@@ -26,7 +26,7 @@ use ui_kit_immediate::components::{
 use ui_kit_immediate::icon::Icon;
 use ui_kit_immediate::vector::line;
 use ui_kit_immediate::{
-    Area, Axis, Column, DrawCommand, Flex, Grid, HorizontalAlignment, Input, Insets, Side, Size, Stack, Strip, Ui,
+    Area, Axis, Column, DrawCommand, Flex, Flow, Grid, HorizontalAlignment, Input, Insets, Side, Size, Stack, Strip, Ui,
     VerticalAlignment,
 };
 use ui_kit_sensorial::{Atmosphere, SharedAtmosphere};
@@ -65,8 +65,10 @@ fn pair(rows: &mut Stack, narrow: bool, height: f32, widths: (f32, f32)) -> (Rec
     }
 }
 
-/// How many states the morph reel's list jumps to.
+/// How many states the morph reel's list jumps to, and how narrow a cell of
+/// that list may be: as wide as its longest name.
 const REEL_STATES: usize = 12;
+const STATE_CELL: f32 = 128.0;
 
 /// Space before each section's title, on top of the page's gap.
 const SECTION_SPACE: f32 = 24.0;
@@ -729,14 +731,21 @@ impl Gallery {
 
     fn navigation(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "Navigation");
-        let card = page.row(332.0);
-        self.card(ui, card);
         let items = nav_items();
-        let mut rows = Stack::new(card.inset(20.0), 12.0);
-        subheading(ui, &mut rows, "Horizontal Menu");
         let widths = [112.0, 116.0, 76.0, 120.0];
         let menu = Menu::horizontal(&items).widths(&widths);
-        let bar = rows.row(38.0).split_left(menu.extent(ui), 0.0).0;
+        // Narrower than its items, the bar scrolls sideways, and is taller
+        // by its scrollbar.
+        let inner = page.width() - 40.0;
+        let bar_height = menu.height(ui, inner);
+        let card = page.row(332.0 + bar_height - 38.0);
+        self.card(ui, card);
+        let mut rows = Stack::new(card.inset(20.0), 12.0);
+        subheading(ui, &mut rows, "Horizontal Menu");
+        let bar = rows
+            .row(bar_height)
+            .split_left(menu.extent(ui).min(inner), 0.0)
+            .0;
         if let Some(id) = menu.show(ui, "nav", bar, &mut self.horizontal_menu) {
             self.selected = id;
         }
@@ -757,14 +766,16 @@ impl Gallery {
         let (heading, browser) = card
             .inset_by(Insets::new(20.0, 16.0, 20.0, 26.0))
             .split_top(30.0, 14.0);
-        Label::heading(18.0).show(
+        // The badge keeps its width; the heading has what's left beside it.
+        let (title, badge) = heading.split_right(135.0, 12.0);
+        Label::heading(18.0).ellipsis().show(
             ui,
-            heading.split_left(400.0, 0.0).0,
+            title.split_left(400.0, 0.0).0,
             "Browser + TabbedContainer",
         );
         Badge::new(StatusVariant::Info).show(
             ui,
-            heading.align(
+            badge.align(
                 135.0,
                 26.0,
                 HorizontalAlignment::Right,
@@ -796,11 +807,28 @@ impl Gallery {
 
     fn buttons(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "1. Buttons");
-        let card = page.row(572.0);
+        // Each group's buttons run on to another line where one hasn't room
+        // for them, and the card grows by those lines.
+        let width = page.width() - 40.0;
+        let variants = Flow::new(&[98.0, 116.0, 94.0, 126.0], 38.0, 12.0);
+        let sizes = Flow::new(&[110.0; 3], 46.0, 12.0);
+        let states = Flow::new(&[106.0, 108.0, 144.0, 78.0, 186.0], 38.0, 12.0);
+        let circles = Flow::new(&[46.0; 9], 46.0, 12.0);
+        let tags = Flow::new(&[130.0, 136.0, 130.0, 100.0], 38.0, 12.0);
+        let aspect = Flow::new(&[150.0, 238.0, 150.0], 38.0, 16.0);
+        let flows = [variants, sizes, states, circles, tags, aspect];
+        let extra: f32 = flows
+            .iter()
+            .zip([38.0, 46.0, 38.0, 46.0, 38.0, 38.0])
+            .map(|(flow, line)| flow.height(width) - line)
+            .sum();
+        let card = page.row(572.0 + extra);
         self.card(ui, card);
         let mut rows = Stack::new(card.inset(20.0), 10.0);
-        let mut row = Strip::row(group(ui, &mut rows, "Variants", 38.0), 12.0);
-        for (i, (label, width, variant)) in [
+        let mut row = variants
+            .place(group(ui, &mut rows, "Variants", variants.height(width)))
+            .into_iter();
+        for (i, (label, _, variant)) in [
             ("Primary", 98.0, ButtonVariant::Primary),
             ("Secondary", 116.0, ButtonVariant::Secondary),
             ("Outline", 94.0, ButtonVariant::Outline),
@@ -809,14 +837,15 @@ impl Gallery {
         .into_iter()
         .enumerate()
         {
-            Button::new(label).variant(variant).show(
-                ui,
-                &format!("variant-{i}"),
-                row.leading(width),
-            );
+            let room = row.next().unwrap_or_default();
+            Button::new(label)
+                .variant(variant)
+                .show(ui, &format!("variant-{i}"), room);
         }
         rows.space(GROUP_SPACE);
-        let mut row = Strip::row(group(ui, &mut rows, "Sizes", 46.0), 12.0);
+        let mut row = sizes
+            .place(group(ui, &mut rows, "Sizes", sizes.height(width)))
+            .into_iter();
         for (i, (label, h, w, size)) in [
             ("Small", 30.0, 76.0, 13.0),
             ("Medium", 38.0, 102.0, 14.0),
@@ -825,7 +854,7 @@ impl Gallery {
         .into_iter()
         .enumerate()
         {
-            let rect = row.leading(110.0).align(
+            let rect = row.next().unwrap_or_default().align(
                 w,
                 h,
                 HorizontalAlignment::Left,
@@ -836,14 +865,17 @@ impl Gallery {
                 .show(ui, &format!("size-{i}"), rect);
         }
         rows.space(GROUP_SPACE);
-        let mut row = Strip::row(group(ui, &mut rows, "States", 38.0), 12.0);
+        let mut row = states
+            .place(group(ui, &mut rows, "States", states.height(width)))
+            .into_iter();
+        let mut next = || row.next().unwrap_or_default();
         Button::new("Disabled")
             .disabled(true)
-            .show(ui, "disabled", row.leading(106.0));
+            .show(ui, "disabled", next());
         Button::new("Loading")
             .icon(Icon::Loader)
             .disabled(true)
-            .show(ui, "loading", row.leading(108.0));
+            .show(ui, "loading", next());
         let loading = if self.loading {
             Button::new("Loading").icon(Icon::Loader)
         } else {
@@ -851,13 +883,13 @@ impl Gallery {
         };
         if loading
             .disabled(self.loading)
-            .show(ui, "start-loading", row.leading(144.0))
+            .show(ui, "start-loading", next())
             .clicked
         {
             self.loading = true;
         }
         // Reset only shows while loading, but keeps its place either way.
-        let reset = row.leading(78.0);
+        let reset = next();
         if self.loading
             && Button::new("Reset")
                 .variant(ButtonVariant::Text)
@@ -866,7 +898,7 @@ impl Gallery {
         {
             self.loading = false;
         }
-        row.skip_leading(6.0);
+        let timeout_room = next();
         let timeout = if self.timeout.is_some() {
             Button::new("Loading").icon(Icon::Loader)
         } else {
@@ -874,13 +906,15 @@ impl Gallery {
         };
         if timeout
             .disabled(self.timeout.is_some())
-            .show(ui, "timeout", row.leading(186.0))
+            .show(ui, "timeout", timeout_room)
             .clicked
         {
             self.timeout = Some(self.time + 3.0);
         }
         rows.space(GROUP_SPACE);
-        let mut row = Strip::row(group(ui, &mut rows, "Circular Buttons", 46.0), 12.0);
+        let mut row = circles
+            .place(group(ui, &mut rows, "Circular Buttons", circles.height(width)))
+            .into_iter();
         for (i, (content, size, variant, disabled)) in [
             (Err("S"), 30.0, ButtonVariant::Primary, false),
             (Err("M"), 38.0, ButtonVariant::Primary, false),
@@ -895,7 +929,7 @@ impl Gallery {
         .into_iter()
         .enumerate()
         {
-            let rect = row.leading(46.0).align(
+            let rect = row.next().unwrap_or_default().align(
                 size,
                 size,
                 HorizontalAlignment::Left,
@@ -913,10 +947,15 @@ impl Gallery {
                 .show(ui, &format!("circle-{i}"), rect);
         }
         rows.space(GROUP_SPACE);
-        let mut row = Strip::row(
-            group(ui, &mut rows, "Selectable Buttons (Tags / Filters)", 38.0),
-            12.0,
-        );
+        let mut row = tags
+            .place(group(
+                ui,
+                &mut rows,
+                "Selectable Buttons (Tags / Filters)",
+                tags.height(width),
+            ))
+            .into_iter();
+        let mut next = || row.next().unwrap_or_default();
         let tag = |selected: bool, label: &'static str| {
             let button = Button::new(label);
             if selected {
@@ -926,29 +965,32 @@ impl Gallery {
             }
         };
         if tag(self.selectable, "Selectable")
-            .show(ui, "selectable", row.leading(130.0))
+            .show(ui, "selectable", next())
             .clicked
         {
             self.selectable = !self.selectable;
         }
-        tag(false, "Not selected").show(ui, "not-selected", row.leading(136.0));
-        tag(true, "Selected").show(ui, "selected", row.leading(130.0));
+        tag(false, "Not selected").show(ui, "not-selected", next());
+        tag(true, "Selected").show(ui, "selected", next());
         tag(false, "Disabled")
             .disabled(true)
-            .show(ui, "tag-disabled", row.leading(100.0));
+            .show(ui, "tag-disabled", next());
         rows.space(GROUP_SPACE);
-        let mut row = Strip::row(group(ui, &mut rows, "Aspect Ratio Selector", 38.0), 16.0);
-        Dropdown::new(&RATIOS).show(ui, "aspect", row.leading(150.0), &mut self.aspect);
+        let mut row = aspect
+            .place(group(ui, &mut rows, "Aspect Ratio Selector", aspect.height(width)))
+            .into_iter();
+        let mut next = || row.next().unwrap_or_default();
+        Dropdown::new(&RATIOS).show(ui, "aspect", next(), &mut self.aspect);
         Label::muted().size(13.0).show(
             ui,
-            row.leading(238.0),
+            next(),
             &format!("{} aspect ratio", RATIOS[self.aspect]),
         );
         let mut disabled = 2;
         Dropdown::new(&RATIOS).disabled(true).show(
             ui,
             "aspect-disabled",
-            row.leading(150.0),
+            next(),
             &mut disabled,
         );
     }
@@ -1123,34 +1165,20 @@ impl Gallery {
 
     fn feedback(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "3. Feedback & Badges");
-        let card = page.row(620.0);
-        self.card(ui, card);
-        let mut rows = Stack::new(card.inset(20.0), 12.0);
-        subheading(ui, &mut rows, "Badges (Variants, Sizes & Styles)");
-        for (caption, caption_width, height, large) in [
+        // Badges and spinners run on to another line where one hasn't room,
+        // and the card grows by those lines.
+        let inner = page.width() - 40.0;
+        let badge_rows = [
             ("Normal:", 70.0, 26.0, false),
             ("Large & Borderless (Metrics Style):", 255.0, 32.0, true),
-        ] {
-            let mut row = Strip::row(rows.row(36.0), 10.0);
-            Label::muted().size(13.0).ellipsis().show(
-                ui,
-                row.leading(caption_width).split_top(30.0, 0.0).0,
-                caption,
-            );
-            for (label, variant) in [
-                ("Default", StatusVariant::Default),
-                ("Success", StatusVariant::Success),
-                ("Warning", StatusVariant::Warning),
-                ("Error", StatusVariant::Error),
-                ("Info", StatusVariant::Info),
-            ] {
-                let badge = Badge::new(variant);
-                let badge = if large { badge.large() } else { badge };
-                badge.show(ui, row.leading(88.0).split_top(height, 0.0).0, label);
-            }
-        }
-        subheading(ui, &mut rows, "Notifications");
-        for (title, body, variant) in [
+        ];
+        let badge_widths = badge_rows.map(|(_, caption, _, _)| [caption, 88.0, 88.0, 88.0, 88.0, 88.0]);
+        let badge_flows = [
+            Flow::new(&badge_widths[0], 36.0, 10.0),
+            Flow::new(&badge_widths[1], 36.0, 10.0),
+        ];
+        let spinners = Flow::new(&[144.0; 3], 32.0, 11.0);
+        let notes = [
             (
                 "System Update",
                 "A new software update is available. Please upgrade.",
@@ -1171,36 +1199,69 @@ impl Gallery {
                 "Unable to connect to the database. Please try again.",
                 StatusVariant::Error,
             ),
-        ] {
+        ];
+        let extra = badge_flows
+            .iter()
+            .map(|flow| flow.height(inner) - 36.0)
+            .sum::<f32>()
+            + spinners.height(inner)
+            - 32.0;
+        let card = page.row(620.0 + extra);
+        self.card(ui, card);
+        let mut rows = Stack::new(card.inset(20.0), 12.0);
+        subheading(ui, &mut rows, "Badges (Variants, Sizes & Styles)");
+        for ((caption, _, height, large), flow) in badge_rows.into_iter().zip(&badge_flows) {
+            let mut row = flow.place(rows.row(flow.height(inner))).into_iter();
+            let mut next = || row.next().unwrap_or_default();
+            Label::muted()
+                .size(13.0)
+                .ellipsis()
+                .show(ui, next().split_top(30.0, 0.0).0, caption);
+            for (label, variant) in [
+                ("Default", StatusVariant::Default),
+                ("Success", StatusVariant::Success),
+                ("Warning", StatusVariant::Warning),
+                ("Error", StatusVariant::Error),
+                ("Info", StatusVariant::Info),
+            ] {
+                let badge = Badge::new(variant);
+                let badge = if large { badge.large() } else { badge };
+                badge.show(ui, next().split_top(height, 0.0).0, label);
+            }
+        }
+        subheading(ui, &mut rows, "Notifications");
+        for (title, body, variant) in notes {
             let note = Notification::new(variant);
             let height = note.height(ui, title, body, rows.width());
             note.show(ui, Area::root(rows.row(height)), title, body);
         }
         subheading(ui, &mut rows, "Spinners (Sizes & Variants)");
-        let mut row = Strip::row(rows.row(32.0), 11.0);
+        let mut row = spinners.place(rows.row(spinners.height(inner))).into_iter();
         for (size, label) in [(16.0, "Small"), (24.0, "Medium"), (32.0, "Large")] {
-            let (spinner, caption) = row.leading(144.0).split_left(32.0, 12.0);
+            let (spinner, caption) = row.next().unwrap_or_default().split_left(32.0, 12.0);
             Spinner::new(size).show(ui, spinner, self.time);
             Label::muted().size(13.0).show(ui, caption, label);
         }
 
         self.section(ui, page, "4. Modals & Dynamic Form Flow Engine");
         const ABOUT: &str = "Explore modal dialogs as well as dynamic, conditional step-by-step survey flows with real-time branching logic and validation.";
-        let about = Label::muted().height(ui, ABOUT, page.width() - 40.0).max(44.0);
-        let card = page.row(16.0 + about + 10.0 + 38.0 + 20.0);
+        let inner = page.width() - 40.0;
+        let about = Label::muted().height(ui, ABOUT, inner).max(44.0);
+        let buttons = Flow::new(&[210.0, 250.0], 38.0, 12.0);
+        let card = page.row(16.0 + about + 10.0 + buttons.height(inner) + 20.0);
         self.card(ui, card);
         let mut rows = Stack::new(card.inset_by(Insets::new(20.0, 16.0, 20.0, 20.0)), 10.0);
         Label::muted().show(ui, rows.row(about), ABOUT);
-        let mut row = Strip::row(rows.row(38.0), 12.0);
+        let mut row = buttons.place(rows.row(buttons.height(inner))).into_iter();
         if Button::new("Open Standard Modal")
-            .show(ui, "modal", row.leading(210.0))
+            .show(ui, "modal", row.next().unwrap_or_default())
             .clicked
         {
             self.dialog = Some(Dialog::Modal);
         }
         if Button::new("Launch Dynamic Form Demo")
             .variant(ButtonVariant::Outline)
-            .show(ui, "survey", row.leading(250.0))
+            .show(ui, "survey", row.next().unwrap_or_default())
             .clicked
         {
             self.survey.reset();
@@ -1567,7 +1628,7 @@ impl Gallery {
         let stage_size = if stacked { width.min(360.0) } else { 520.0_f32.min(width * 0.6) };
         let side_width = if stacked { width } else { width - stage_size - 24.0 };
         // As `Grid::fit` lays the states out at that width.
-        let per_row = ((side_width + 6.0) / 126.0).floor().max(1.0);
+        let per_row = ((side_width + 6.0) / (STATE_CELL + 6.0)).floor().max(1.0);
         let state_rows = (REEL_STATES as f32 / per_row).ceil();
         let states_height = state_rows * 30.0 + (state_rows - 1.0) * 6.0;
         let side_height = 194.0 + 7.0 * 10.0 + 8.0 + GROUP_SPACE + states_height;
@@ -1660,9 +1721,9 @@ impl Gallery {
                     .map(|(beat, state)| (beat, state.name())),
             )
             .collect();
-        let grid = Grid::fit(side, 120.0, 6.0).with_cell_height(30.0);
+        let grid = Grid::fit(side, STATE_CELL, 6.0).with_cell_height(30.0);
         let area = rows.row(grid.height(states.len()));
-        let grid = Grid::fit(area, 120.0, 6.0).with_cell_height(30.0);
+        let grid = Grid::fit(area, STATE_CELL, 6.0).with_cell_height(30.0);
         for (i, (start, name)) in states.iter().enumerate() {
             let current = self.reel.state_at(self.reel_time).name() == *name;
             let variant = if current {
@@ -1672,6 +1733,8 @@ impl Gallery {
             };
             if Button::new(name)
                 .variant(variant)
+                .font_size(13.0)
+                .padding(8.0)
                 .show(ui, &format!("reel-state-{i}"), grid.cell(i))
                 .clicked
             {
@@ -1893,10 +1956,14 @@ impl Gallery {
             "Node & Edge Shapes Playground",
         );
         // Nodes sit at fractions of the stage, by their top-left corner.
+        // Where the stage has room for the four side by side they're spread
+        // across it; where it hasn't, they step down it one under another.
+        let spread = card.width - 170.0 >= 550.0;
         let stage = card
-            .inset_by(Insets::new(28.0, 70.0, 142.0, 0.0))
+            .inset_by(Insets::new(28.0, 70.0, if spread { 142.0 } else { 20.0 }, 0.0))
             .split_top(220.0, 0.0)
             .0;
+        let step = (stage.width - 124.0).max(0.0) / 3.0;
         let shapes: Vec<(Rect, &str, NodeShape)> = [
             (0.04, 0.35, "Box", NodeShape::Box),
             (0.28, 0.65, "Circle", NodeShape::Circle),
@@ -1904,13 +1971,19 @@ impl Gallery {
             (0.78, 0.65, "Diamond", NodeShape::Diamond),
         ]
         .into_iter()
-        .map(|(fx, fy, label, shape)| {
+        .enumerate()
+        .map(|(i, (fx, fy, label, shape))| {
+            let (x, y) = if spread {
+                (fx * stage.width, fy * stage.height)
+            } else {
+                (i as f32 * step, i as f32 * (stage.height - 44.0) / 3.0)
+            };
             (
                 // Cut from the stage, so a node never runs off it.
                 stage
-                    .split_left(fx * stage.width, 0.0)
+                    .split_left(x, 0.0)
                     .1
-                    .split_top(fy * stage.height, 0.0)
+                    .split_top(y, 0.0)
                     .1
                     .split_left(124.0, 0.0)
                     .0

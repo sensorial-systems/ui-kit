@@ -287,9 +287,21 @@ impl<'a> StackedBarChart<'a> {
                 }
             }
             ChartOrientation::Vertical => {
-                let mut columns = Strip::row(rect, self.gap);
+                // Narrower than the columns and their gaps, the gaps close
+                // first, down to a quarter of a column; then the columns
+                // narrow, so each keeps its share rather than the last
+                // squeezed out.
+                let n = self.groups.len() as f32;
+                let gaps = (n - 1.0).max(0.0);
+                let gap = if gaps > 0.0 {
+                    ((rect.width - n * self.thickness) / gaps).clamp(self.thickness * 0.25, self.gap)
+                } else {
+                    0.0
+                };
+                let thickness = ((rect.width - gaps * gap) / n.max(1.0)).min(self.thickness);
+                let mut columns = Strip::row(rect, gap);
                 for group in self.groups {
-                    let (stack, year) = columns.leading(self.thickness).split_bottom(24.0, 6.0);
+                    let (stack, year) = columns.leading(thickness).split_bottom(24.0, 6.0);
                     let mut stack = Strip::column(stack, 0.0);
                     for (j, value) in group.values.iter().enumerate() {
                         panel(
