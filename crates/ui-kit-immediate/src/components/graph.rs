@@ -3,11 +3,12 @@
 use super::button::{Button, ButtonVariant};
 use super::card::panel;
 use super::input::TextInput;
+use super::side_scroll::SideScroll;
 use super::theme::{on, with_alpha, INFO};
 use super::Label;
 use crate::icon::Icon;
 use crate::vector::{center, fill_triangles, line};
-use crate::{Flex, Justify, Size, Strip, Ui};
+use crate::{Area, Flex, Justify, Size, Strip, Ui};
 use std::collections::HashMap;
 use ui_kit_core::graph::{circle_connection, network_layout, NetworkNode};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
@@ -97,12 +98,24 @@ impl GraphCamera {
     fn transform(&self, area: Rect, width: f32, height: f32) -> (f32, impl Fn(Point) -> Point) {
         let fit = (area.width / width).min(area.height / height);
         let scale = fit.max(Self::READABLE) * self.zoom;
-        let middle = center(area);
+        // A graph that fits sits in the middle; one bigger than its area
+        // starts at its start -- where its flow begins -- and pans to the rest.
+        let start = |from: f32, room: f32, length: f32| {
+            if length * scale > room {
+                from
+            } else {
+                from + (room - length * scale) * 0.5
+            }
+        };
+        let origin = Point::new(
+            start(area.x, area.width, width),
+            start(area.y, area.height, height),
+        );
         let pan = self.pan;
         (scale, move |pt: Point| {
             Point::new(
-                middle.x + (pt.x - width * 0.5) * scale + pan.x,
-                middle.y + (pt.y - height * 0.5) * scale + pan.y,
+                origin.x + pt.x * scale + pan.x,
+                origin.y + pt.y * scale + pan.y,
             )
         })
     }
@@ -523,14 +536,16 @@ impl<'a> NetworkGraph<'a> {
                 arrow(ui, from, to, edge.color);
                 if !edge.label.is_empty() {
                     let middle = Point::new((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
-                    let tag = Rect::new(middle.x - 24.0, middle.y - 10.0, 48.0, 20.0);
-                    panel(ui, tag, p.surface, [0.0; 4], 4.0);
-                    Label::new()
+                    // As wide as its label, and never narrower than 48.
+                    let label = Label::new()
                         .size(11.0)
                         .weight(500)
                         .color(edge.color)
-                        .align(TextAlign::Center)
-                        .show(ui, tag, &edge.label);
+                        .align(TextAlign::Center);
+                    let width = (label.width(ui, &edge.label).ceil() + 12.0).max(48.0);
+                    let tag = Rect::new(middle.x - width * 0.5, middle.y - 10.0, width, 20.0);
+                    panel(ui, tag, p.surface, [0.0; 4], 4.0);
+                    label.show(ui, tag, &edge.label);
                 }
             }
             for (node, point) in self.nodes.iter().zip(&points) {
@@ -576,6 +591,8 @@ pub struct HierarchyGraphModel {
     pub selected: u64,
     pub draft: String,
     next: u64,
+    /// How far the tree is scrolled sideways, when it's too wide to show.
+    scroll: SideScroll,
 }
 
 impl HierarchyGraphModel {
@@ -595,6 +612,7 @@ impl HierarchyGraphModel {
             next: nodes.len() as u64,
             nodes,
             selected: 0,
+            scroll: SideScroll::default(),
         }
     }
 
@@ -696,6 +714,11 @@ impl HierarchyGraphModel {
     }
 }
 
+/// The narrowest a node of a [`HierarchyGraph`] gets, and the gap from
+/// one level of the tree to the next.
+const NODE_MIN: f32 = 110.0;
+const LEVEL_GAP: f32 = 24.0;
+
 /// A tree laid out left to right, with an optional toolbar to rename, add
 /// and delete nodes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -751,52 +774,76 @@ impl HierarchyGraph {
                 model.delete();
             }
         }
-        let area = column.rest().inset_by(crate::Insets::symmetric(4.0, 0.0));
         let positions = model.positions();
         let depth = positions.iter().map(|(_, d, _)| *d).max().unwrap_or(0);
         let rows = positions.iter().map(|(_, _, y)| *y).fold(0.0, f32::max) + 1.0;
-        let node_w = (area.width / (depth + 1) as f32 - 24.0).clamp(24.0, 134.0);
+        let levels = (depth + 1) as f32;
+        // Each level is a node and the gap to the next. A tree too wide for
+        // its nodes to be read scrolls sideways rather than squeeze them.
+        let mut view = Area::root(column.rest().inset_by(crate::Insets::symmetric(4.0, 0.0)));
+        let scrolls = view.width() / levels - LEVEL_GAP < NODE_MIN;
+        let bar = scrolls.then(|| SideScroll::take_bar(&mut view)).flatten();
+        let room = view.rect();
+        let content = if scrolls {
+            (NODE_MIN + LEVEL_GAP) * levels
+        } else {
+            room.width
+        };
+        model.scroll.follow(ui, room, content);
+        let area = model.scroll.content(&view, content).rect();
+        let node_w = (area.width / levels - LEVEL_GAP).clamp(24.0, 134.0);
         let node_h = (area.height / rows - 8.0).clamp(18.0, 40.0);
         let places: HashMap<u64, Rect> = positions
             .iter()
             .map(|(node, d, row)| {
-                (
-                    *node,
-                    Rect::new(
-                        area.x + *d as f32 * (area.width - node_w) / depth.max(1) as f32,
-                        area.y + (row + 0.5) * area.height / rows - node_h * 0.5,
-                        node_w,
-                        node_h,
-                    ),
-                )
+                let x = *d as f32 * (area.width - node_w) / depth.max(1) as f32;
+                let y = (row + 0.5) * area.height / rows - node_h * 0.5;
+                // Cut from the tree's room, so a node never leaves it.
+                let place = area
+                    .split_left(x, 0.0)
+                    .1
+                    .split_left(node_w, 0.0)
+                    .0
+                    .split_top(y, 0.0)
+                    .1
+                    .split_top(node_h, 0.0)
+                    .0;
+                (*node, place)
             })
             .collect();
         let edge = with_alpha(INFO, 1.0);
-        for node in &model.nodes {
-            if let Some(parent) = node.parent {
-                let (a, b) = (places[&parent], places[&node.id]);
-                elbow(
-                    ui,
-                    Point::new(a.right(), a.y + a.height * 0.5),
-                    Point::new(b.x, b.y + b.height * 0.5),
-                    1.5,
-                    edge,
-                );
-            }
-        }
         let mut select = None;
-        for node in &model.nodes {
-            if GraphNode::new(NodeShape::Box)
-                .selected(model.selected == node.id)
-                .show(
-                    ui,
-                    &format!("{id}-node-{}", node.id),
-                    places[&node.id],
-                    &node.label,
-                )
-            {
-                select = Some(node.id);
+        view.canvas(ui, |ui, _| {
+            for node in &model.nodes {
+                if let Some(parent) = node.parent {
+                    let (a, b) = (places[&parent], places[&node.id]);
+                    elbow(
+                        ui,
+                        Point::new(a.right(), a.y + a.height * 0.5),
+                        Point::new(b.x, b.y + b.height * 0.5),
+                        1.5,
+                        edge,
+                    );
+                }
             }
+            for node in &model.nodes {
+                if GraphNode::new(NodeShape::Box)
+                    .selected(model.selected == node.id)
+                    .show(
+                        ui,
+                        &format!("{id}-node-{}", node.id),
+                        places[&node.id],
+                        &node.label,
+                    )
+                {
+                    select = Some(node.id);
+                }
+            }
+        });
+        if let Some(bar) = bar {
+            model
+                .scroll
+                .finish(ui, id, room, bar.rect(), content, false);
         }
         if let Some(node) = select {
             model.select(node);

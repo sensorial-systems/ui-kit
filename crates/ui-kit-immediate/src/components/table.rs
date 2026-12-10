@@ -1,11 +1,12 @@
 use super::button::{Button, ButtonVariant};
 use super::card::panel;
 use super::feedback::{Badge, Spinner, StatusVariant};
+use super::side_scroll::SideScroll;
 use super::theme::with_alpha;
 use super::Label;
 use crate::icon::Icon;
 use crate::vector::line;
-use crate::{Flex, Insets, Size, Stack, Strip, Ui};
+use crate::{Area, Flex, Insets, Size, Stack, Strip, Ui};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
 
 /// A column of a [`Table`].
@@ -128,6 +129,9 @@ pub struct Table<'a> {
 }
 
 const HEADER: f32 = 42.0;
+/// The narrowest a column gets, whatever its heading. A table too narrow
+/// for its columns scrolls sideways rather than squeeze them.
+const COLUMN: f32 = 88.0;
 
 impl<'a> Table<'a> {
     pub fn new(columns: &'a [TableColumn], rows: &'a [Vec<TableCell>]) -> Self {
@@ -163,6 +167,69 @@ impl<'a> Table<'a> {
         HEADER + self.rows.len().max(1) as f32 * self.row_height()
     }
 
+    /// How tall the table is `width` wide: with a scrollbar under it if
+    /// its columns don't fit.
+    pub fn height_in(&self, ui: &Ui, width: f32) -> f32 {
+        self.height() + SideScroll::bar_room(self.content_width(ui) > width + 0.5)
+    }
+
+    /// The least each column can be: its heading's width, and at least
+    /// [`COLUMN`].
+    fn least(&self, ui: &Ui) -> Vec<f32> {
+        let heading = Label::new().size(14.0).weight(500);
+        self.columns
+            .iter()
+            .map(|column| {
+                let icon = if column.sortable { 24.0 } else { 0.0 };
+                (heading.width(ui, &column.title) + icon + 28.0).max(COLUMN)
+            })
+            .collect()
+    }
+
+    /// How wide the columns are together at their least.
+    fn content_width(&self, ui: &Ui) -> f32 {
+        self.least(ui).iter().sum()
+    }
+
+    /// Each column's width in `width`: its share by weight, but never under
+    /// its least -- a column held at its least leaves the rest to share
+    /// what's left.
+    fn widths(&self, least: &[f32], width: f32) -> Vec<f32> {
+        let mut held = vec![false; least.len()];
+        loop {
+            let free = width
+                - least
+                    .iter()
+                    .zip(&held)
+                    .filter(|(_, held)| **held)
+                    .map(|(least, _)| least)
+                    .sum::<f32>();
+            let weight: f32 = self
+                .columns
+                .iter()
+                .zip(&held)
+                .filter(|(_, held)| !**held)
+                .map(|(column, _)| column.weight.max(0.0))
+                .sum();
+            let share = |column: &TableColumn| free * column.weight.max(0.0) / weight.max(0.001);
+            let mut changed = false;
+            for (i, column) in self.columns.iter().enumerate() {
+                if !held[i] && share(column) < least[i] {
+                    held[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return self
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(i, column)| if held[i] { least[i] } else { share(column) })
+                    .collect();
+            }
+        }
+    }
+
     /// The order the rows show in under `sort`.
     pub fn order(&self, sort: Option<TableSort>) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
@@ -190,19 +257,53 @@ impl<'a> Table<'a> {
         sort: &mut Option<TableSort>,
         time: f32,
     ) -> TableResponse {
-        let p = ui.theme.palette;
-        let loading = self.options.loading;
-        let sizes: Vec<Size> = self.columns.iter().map(|c| Size::Fill(c.weight)).collect();
-        let cells = |row: Rect| Flex::row(0.0).place(row, &sizes);
         let mut response = TableResponse {
             sorted: false,
             height: self.height(),
         };
+        // Too narrow for its columns, the table scrolls sideways: the
+        // scroll is kept by the table, under its id.
+        let needed = self.content_width(ui);
+        let scrolls = needed > rect.width + 0.5;
+        response.height += SideScroll::bar_room(scrolls);
+        let mut view = Area::root(rect.split_top(response.height, 0.0).0);
+        let bar = scrolls.then(|| SideScroll::take_bar(&mut view)).flatten();
+        let room = view.rect();
+        let content = if scrolls { needed } else { room.width };
+        let key = format!("{id}-scroll");
+        let mut scroll: SideScroll = ui.data(&key).unwrap_or_default();
+        scroll.follow(ui, room, content);
+        let rect = scroll.content(&view, content).rect();
+        let sizes: Vec<Size> = self
+            .widths(&self.least(ui), content)
+            .into_iter()
+            .map(Size::Fixed)
+            .collect();
+        view.canvas(ui, |ui, _| {
+            response.sorted = self.draw(ui, id, rect, &sizes, sort, time)
+        });
+        if let Some(bar) = bar {
+            scroll.finish(ui, id, room, bar.rect(), content, false);
+        }
+        ui.set_data(&key, scroll);
+        response
+    }
+
+    fn draw(
+        &self,
+        ui: &mut Ui,
+        id: &str,
+        rect: Rect,
+        sizes: &[Size],
+        sort: &mut Option<TableSort>,
+        time: f32,
+    ) -> bool {
+        let p = ui.theme.palette;
+        let loading = self.options.loading;
+        let cells = |row: Rect| Flex::row(0.0).place(row, sizes);
         let (header, body) = rect.split_top(HEADER, 0.0);
-        let body = Rect {
-            height: response.height - HEADER,
-            ..body
-        };
+        let body = body.split_top(self.height() - HEADER, 0.0).0;
+        let mut sorted = false;
 
         panel(ui, header, p.raised, [0.0; 4], 8.0);
         for (i, (column, cell)) in self.columns.iter().zip(cells(header)).enumerate() {
@@ -226,7 +327,7 @@ impl<'a> Table<'a> {
                         _ => SortDirection::Ascending,
                     },
                 });
-                response.sorted = true;
+                sorted = true;
             }
         }
 
@@ -234,7 +335,7 @@ impl<'a> Table<'a> {
             Label::muted()
                 .align(TextAlign::Center)
                 .show(ui, body, self.empty);
-            return response;
+            return sorted;
         }
         let mut lines = Stack::new(body, 0.0);
         for (position, index) in self.order(*sort).into_iter().enumerate() {
@@ -305,6 +406,6 @@ impl<'a> Table<'a> {
             Spinner::new(20.0).show(ui, status.leading(24.0), time);
             label.show(ui, status.rest(), text);
         }
-        response
+        sorted
     }
 }

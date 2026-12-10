@@ -181,9 +181,26 @@ impl<'a> Timeline<'a> {
         let span = (tracks.width - 10.0).max(0.0) * self.zoom;
         let columns =
             Rect::new(tracks.x, days.y, span, days.height).columns(self.columns.len().max(1), 0.0);
-        for (label, day) in self.columns.iter().zip(columns) {
+        // A date wider than a day labels every second (or third...) day,
+        // given those days' room, rather than run into the next.
+        let heading = Label::muted().size(12.0).weight(500);
+        let widest = self
+            .columns
+            .iter()
+            .map(|label| heading.width(ui, label))
+            .fold(0.0, f32::max);
+        let each = columns.first().map_or(1.0, |day| day.width.max(1.0));
+        let every = ((widest + 4.0) / each).ceil().max(1.0) as usize;
+        for (i, (label, day)) in self.columns.iter().zip(&columns).enumerate() {
             if day.x < rect.right() {
-                Label::muted().size(12.0).weight(500).show(ui, day, label);
+                if i % every == 0 {
+                    let room = days
+                        .split_left(day.x - days.x, 0.0)
+                        .1
+                        .split_left(each * every as f32, 0.0)
+                        .0;
+                    heading.ellipsis().show(ui, room, label);
+                }
                 line(
                     ui,
                     Point::new(day.x, day.bottom()),

@@ -458,9 +458,12 @@ impl OtpInput {
             .collect();
         response.changed = *value != before;
         let p = ui.theme.palette;
+        // Narrower than its cells want, they share what there is.
+        let gaps = self.gap * self.length.saturating_sub(1) as f32;
+        let width = ((rect.width - gaps) / self.length.max(1) as f32).min(self.cell);
         let mut cells = Strip::row(rect, self.gap);
         for i in 0..self.length {
-            let cell = cells.leading(self.cell);
+            let cell = cells.leading(width);
             let active = focused && i == value.chars().count().min(self.length - 1);
             panel(
                 ui,

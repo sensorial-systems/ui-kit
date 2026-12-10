@@ -12,7 +12,7 @@ use ui_kit_immediate::audit::{texts, Fault, TextRule};
 use ui_kit_immediate::{Input, Ui};
 
 /// Each width, and the faults it still has.
-const KNOWN: [(f32, usize); 3] = [(360.0, 30), (768.0, 2), (1200.0, 1)];
+const KNOWN: [(f32, usize); 3] = [(360.0, 1), (768.0, 0), (1200.0, 0)];
 const HEIGHT: f32 = 800.0;
 
 /// Every fault on the page `width` wide, screen by screen, each once.

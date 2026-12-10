@@ -53,6 +53,12 @@ const RULER: f32 = 18.0;
 const ROW: f32 = 22.0;
 /// How wide the column of track names is by default.
 const NAMES: f32 = 208.0;
+/// The least room the curves are given beside the names: narrower, the
+/// names go above them.
+const PLOT: f32 = 200.0;
+/// The least the toolbar fits on one row in: the modes, room for the key's
+/// fields, and the view controls. Narrower, it takes three rows.
+const ONE_ROW: f32 = 640.0;
 /// How big a keyframe is drawn, and how near the pointer has to be to catch
 /// one. The catch is deliberately much larger than the diamond.
 const KEY: f32 = 4.5;
@@ -320,6 +326,37 @@ impl<'a> CurveEditor<'a> {
         TOOLBAR + 6.0 + RULER + 2.0 + (tracks.clamp(2, most.max(2)) as f32 * ROW).max(120.0) + 16.0
     }
 
+    /// How tall it is `width` wide: [`Self::height`], and two more rows of
+    /// toolbar where one row hasn't room for it.
+    pub fn height_in(tracks: usize, most: usize, width: f32) -> f32 {
+        let names = if Self::stacked(width - 16.0) {
+            Self::names_height(tracks.clamp(2, most.max(2))) + 8.0
+        } else {
+            0.0
+        };
+        Self::height(tracks, most) + Self::toolbar_height(width - 16.0) - TOOLBAR + names
+    }
+
+    /// Whether an editor `inner` wide inside its padding has its names
+    /// above the curves rather than beside them.
+    fn stacked(inner: f32) -> bool {
+        inner < NAMES + 8.0 + PLOT
+    }
+
+    /// How tall the names are, above the curves, for `rows` tracks.
+    fn names_height(rows: usize) -> f32 {
+        RULER + 2.0 + rows as f32 * ROW
+    }
+
+    /// How tall the toolbar is in a editor `inner` wide inside its padding.
+    fn toolbar_height(inner: f32) -> f32 {
+        if inner < ONE_ROW {
+            3.0 * TOOLBAR + 2.0 * 6.0
+        } else {
+            TOOLBAR
+        }
+    }
+
     /// Snap `time` to the nearest frame, where there are frames to snap to.
     fn snapped(&self, time: f32, state: &CurveEditorState) -> f32 {
         if state.snap && self.fps > 0.0 {
@@ -376,8 +413,14 @@ impl<'a> CurveEditor<'a> {
         }
 
         let inner = rect.inset(8.0);
-        let (toolbar, body) = inner.split_top(TOOLBAR, 6.0);
-        let (names, right) = body.split_left(self.names, 8.0);
+        let (toolbar, body) = inner.split_top(Self::toolbar_height(inner.width), 6.0);
+        // Beside the curves, or above them where both haven't room.
+        let (names, right) = if Self::stacked(inner.width) {
+            let rows = animation.tracks.len().max(2);
+            body.split_top(Self::names_height(rows), 8.0)
+        } else {
+            body.split_left(self.names, 8.0)
+        };
         let (ruler, plot) = right.split_top(RULER, 2.0);
         let (heading, rows) = names.split_top(RULER, 2.0);
 
@@ -425,12 +468,29 @@ impl<'a> CurveEditor<'a> {
     ) -> bool {
         let mut changed = false;
         let selected = state.selected(animation);
-        let (left, right) = rect.split_right(268.0, 8.0);
+        // Snap, Fit, the zoom buttons and their gaps, then the readout, as
+        // wide as it is at its longest: the last moment.
+        let readout = Label::muted()
+            .size(11.0)
+            .width(ui, &self.moment(self.duration))
+            .ceil()
+            + 4.0;
+        // One row: the modes, the key's fields, then the view controls. A
+        // toolbar of three rows has them in that order, top to bottom: the
+        // view controls first.
+        let (modes, fields, right) = if rect.height > TOOLBAR + 1.0 {
+            let (view, rest) = rect.split_top(TOOLBAR, 6.0);
+            let (modes, fields) = rest.split_top(TOOLBAR, 6.0);
+            (modes.split_left(240.0, 0.0).0, fields, view)
+        } else {
+            let (left, right) = rect.split_right(180.0 + readout.max(88.0), 8.0);
+            let (modes, fields) = left.split_left(240.0, 8.0);
+            (modes, fields, right)
+        };
 
         // The interpolation of the selected key, which is the shape of the
         // segment leaving it.
         let current = selected.map(|(t, k)| animation.tracks[t].keys[k].interpolation);
-        let (modes, fields) = left.split_left(240.0, 8.0);
         let cells = modes.columns(Interpolation::ALL.len(), 4.0);
         for (mode, cell) in Interpolation::ALL.into_iter().zip(cells) {
             let chosen = current == Some(mode);
@@ -490,10 +550,13 @@ impl<'a> CurveEditor<'a> {
                 state.view.zoom((factor, 1.0), (0.5, 0.5));
             }
         }
-        Label::muted()
-            .size(11.0)
-            .align(TextAlign::Right)
-            .show(ui, readout, &self.moment(time));
+        // Where the whole moment doesn't fit, the time alone.
+        let label = Label::muted().size(11.0).align(TextAlign::Right).ellipsis();
+        let mut moment = self.moment(time);
+        if label.width(ui, &moment) > readout.width {
+            moment = format!("{time:.2}s");
+        }
+        label.show(ui, readout, &moment);
         changed
     }
 

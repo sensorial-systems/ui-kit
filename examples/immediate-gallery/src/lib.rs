@@ -26,7 +26,7 @@ use ui_kit_immediate::components::{
 use ui_kit_immediate::icon::Icon;
 use ui_kit_immediate::vector::line;
 use ui_kit_immediate::{
-    Area, Axis, DrawCommand, Flex, Grid, HorizontalAlignment, Input, Insets, Side, Size, Stack, Strip, Ui,
+    Area, Axis, Column, DrawCommand, Flex, Grid, HorizontalAlignment, Input, Insets, Side, Size, Stack, Strip, Ui,
     VerticalAlignment,
 };
 use ui_kit_sensorial::{Atmosphere, SharedAtmosphere};
@@ -38,6 +38,35 @@ fn paragraph(ui: &mut Ui, page: &mut Stack, text: &str) {
     let rect = page.row(label.height(ui, text, page.width()));
     label.show(ui, rect, text);
 }
+
+/// A form field: its caption beside its control where the row has room for
+/// both, above it where it hasn't (`narrow`). Returns the control's room,
+/// `height` tall.
+fn field(ui: &mut Ui, rows: &mut Stack, narrow: bool, caption: &str, height: f32) -> Rect {
+    let label = Label::new().size(13.0).weight(500);
+    if narrow {
+        label.ellipsis().show(ui, rows.row(18.0), caption);
+        rows.row(height)
+    } else {
+        let (name, control) = rows.row(height).split_left(140.0, 0.0);
+        label.show(ui, name.split_top(38.0, 0.0).0, caption);
+        control.split_left(360.0, 0.0).0
+    }
+}
+
+/// Room for two controls `height` tall: side by side, `widths` wide, or
+/// where the row hasn't room for them (`narrow`), one under the other.
+fn pair(rows: &mut Stack, narrow: bool, height: f32, widths: (f32, f32)) -> (Rect, Rect) {
+    if narrow {
+        (rows.row(height), rows.row(height))
+    } else {
+        let mut row = Strip::row(rows.row(height), 24.0);
+        (row.leading(widths.0), row.leading(widths.1))
+    }
+}
+
+/// How many states the morph reel's list jumps to.
+const REEL_STATES: usize = 12;
 
 /// Space before each section's title, on top of the page's gap.
 const SECTION_SPACE: f32 = 24.0;
@@ -626,7 +655,16 @@ impl Gallery {
         let title_height = title.height(ui, TITLE, width).max(34.0);
         let line_height = intro_label.height(ui, INTRO, width).max(22.0);
         let words = (title_height + 8.0 + line_height).max(84.0);
-        let header = page.row(if wide { words } else { words + 84.0 });
+        // Too narrow for the two controls side by side, at 180 each, they
+        // go one under the other.
+        let stacked = !wide && page.width() < 2.0 * 180.0 + 20.0;
+        let header = page.row(if wide {
+            words
+        } else if stacked {
+            words + 84.0 + 16.0 + 84.0
+        } else {
+            words + 84.0
+        });
         let (intro, controls) = if wide {
             header.split_right(460.0, 0.0)
         } else {
@@ -635,7 +673,13 @@ impl Gallery {
         let mut intro = Strip::column(intro.split_left(480.0, 0.0).0, 8.0);
         title.show(ui, intro.leading(title_height), TITLE);
         intro_label.show(ui, intro.leading(line_height), INTRO);
-        let [theme, glass] = Flex::row(20.0).split(controls, [Size::Fixed(220.0); 2]);
+        let [theme, glass] = if stacked {
+            let (theme, glass) = controls.split_top(84.0, 16.0);
+            [theme, glass]
+        } else {
+            let each = ((controls.width - 20.0) / 2.0).min(220.0);
+            Flex::row(20.0).split(controls, [Size::Fixed(each); 2])
+        };
         let mut theme = Strip::column(theme, 6.0);
         Label::new()
             .size(13.0)
@@ -738,16 +782,16 @@ impl Gallery {
         Label::heading(32.0)
             .weight(700)
             .align(TextAlign::Center)
+            .ellipsis()
             .show(ui, text.leading(44.0), current);
-        Label::muted().align(TextAlign::Center).show(
-            ui,
-            text.leading(48.0),
-            if self.browser.address.is_empty() {
-                "Type an address above and press Enter."
-            } else {
-                "The application can load this address into any renderer it owns."
-            },
-        );
+        let hint = if self.browser.address.is_empty() {
+            "Type an address above and press Enter."
+        } else {
+            "The application can load this address into any renderer it owns."
+        };
+        let label = Label::muted().align(TextAlign::Center);
+        let height = label.height(ui, hint, text.rest().width).max(48.0);
+        label.show(ui, text.leading(height), hint);
     }
 
     fn buttons(&mut self, ui: &mut Ui, page: &mut Stack) {
@@ -911,41 +955,48 @@ impl Gallery {
 
     fn forms(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "2. Form Controls");
-        let card = page.row(1396.0 + self.rich.height());
+        // Under 500 wide, a caption goes above its control rather than
+        // beside it, and paired controls one under the other.
+        let inner = page.width() - 40.0;
+        let narrow = inner < 500.0;
+        const HINT: &str = "Must be at least 3 characters long.";
+        let hint_label = Label::muted().size(12.0);
+        let hint_height = hint_label
+            .height(ui, HINT, if narrow { inner } else { 360.0 })
+            .max(22.0);
+        let stacked = if narrow {
+            3.0 * (18.0 + 8.0) + 2.0 * (32.0 + 8.0)
+        } else {
+            0.0
+        };
+        // The text editor is as tall as its text wraps to, 40 in from the right.
+        let rich_height = self.rich.height_in(ui, inner - 40.0);
+        let card = page.row(1396.0 + rich_height + (hint_height - 22.0) + stacked);
         self.card(ui, card);
         let mut rows = Stack::new(card.inset(20.0), 8.0);
-        let field = Flex::row(0.0);
-        let columns = [Size::Fixed(140.0), Size::Fixed(360.0)];
-        let caption = Label::new().size(13.0).weight(500);
         // The username's hint sits right under its field.
-        let (username, hint) = rows.row(62.0).split_top(38.0, 2.0);
-        let [name, control] = field.split(username, columns);
-        caption.show(ui, name, "Username");
-        TextInput::new("Enter username...").show(ui, "username", control, &mut self.username);
-        let [_, hint] = field.split(hint, columns);
+        let (username, hint) = field(ui, &mut rows, narrow, "Username", 40.0 + hint_height)
+            .split_top(38.0, 2.0);
+        TextInput::new("Enter username...").show(ui, "username", username, &mut self.username);
         let short = !self.username.is_empty() && self.username.chars().count() < 3;
         let hint_label = if short {
-            Label::new().color(DANGER)
+            hint_label.color(DANGER)
         } else {
-            Label::muted()
+            hint_label
         };
-        hint_label
-            .size(12.0)
-            .show(ui, hint, "Must be at least 3 characters long.");
-        let [name, control] = field.split(rows.row(38.0), columns);
-        caption.show(ui, name, "Email");
+        hint_label.show(ui, hint, HINT);
+        let control = field(ui, &mut rows, narrow, "Email", 38.0);
         let mut email = "user@example.com".to_string();
         TextInput::new("").show(ui, "email", control, &mut email);
         rows.space(16.0);
-        let [name, control] = field.split(rows.row(38.0), columns);
-        caption.show(ui, name, "Preferred Language");
+        let control = field(ui, &mut rows, narrow, "Preferred Language", 38.0);
         Dropdown::new(&LANGUAGES).show(ui, "language", control, &mut self.language);
         rows.space(16.0);
-        let mut row = Strip::row(rows.row(32.0), 24.0);
+        let (first, second) = pair(&mut rows, narrow, 32.0, (300.0, 320.0));
         Checkbox::new().show(
             ui,
             "terms",
-            row.leading(300.0),
+            first,
             "Accept terms and conditions",
             &mut self.accepted,
         );
@@ -953,16 +1004,16 @@ impl Gallery {
         Checkbox::new().disabled(true).show(
             ui,
             "terms-disabled",
-            row.leading(320.0),
+            second,
             "Disabled Checkbox (Checked)",
             &mut yes,
         );
         rows.space(GROUP_SPACE);
-        let mut row = Strip::row(rows.row(32.0), 24.0);
+        let (first, second) = pair(&mut rows, narrow, 32.0, (280.0, 260.0));
         Switch::new().show(
             ui,
             "notifications",
-            row.leading(280.0),
+            first,
             "Enable notifications",
             &mut self.notifications,
         );
@@ -970,7 +1021,7 @@ impl Gallery {
         Switch::new().disabled(true).show(
             ui,
             "switch-disabled",
-            row.leading(260.0),
+            second,
             "Disabled Switch",
             &mut no,
         );
@@ -1064,7 +1115,7 @@ impl Gallery {
             .0;
         self.inline_color.show(ui, "inline", picker);
         rows.space(GROUP_SPACE);
-        let editor = group(ui, &mut rows, "Editable Text / WYSIWYG", self.rich.height())
+        let editor = group(ui, &mut rows, "Editable Text / WYSIWYG", rich_height)
             .inset_by(Insets::new(0.0, 0.0, 40.0, 0.0));
         self.rich
             .show(ui, "rich", editor, &mut self.rich_metrics, self.time);
@@ -1134,10 +1185,12 @@ impl Gallery {
         }
 
         self.section(ui, page, "4. Modals & Dynamic Form Flow Engine");
-        let card = page.row(128.0);
+        const ABOUT: &str = "Explore modal dialogs as well as dynamic, conditional step-by-step survey flows with real-time branching logic and validation.";
+        let about = Label::muted().height(ui, ABOUT, page.width() - 40.0).max(44.0);
+        let card = page.row(16.0 + about + 10.0 + 38.0 + 20.0);
         self.card(ui, card);
         let mut rows = Stack::new(card.inset_by(Insets::new(20.0, 16.0, 20.0, 20.0)), 10.0);
-        Label::muted().show(ui, rows.row(44.0), "Explore modal dialogs as well as dynamic, conditional step-by-step survey flows with real-time branching logic and validation.");
+        Label::muted().show(ui, rows.row(about), ABOUT);
         let mut row = Strip::row(rows.row(38.0), 12.0);
         if Button::new("Open Standard Modal")
             .show(ui, "modal", row.leading(210.0))
@@ -1157,12 +1210,6 @@ impl Gallery {
 
     fn metrics(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "5. Metric & Data Visualization");
-        let card = page.row(680.0);
-        self.card(ui, card);
-        let inner = card.inset(20.0);
-        let mut rows = Stack::new(inner, 12.0);
-        subheading(ui, &mut rows, "Metric Cards (Directly using Card)");
-        rows.space(8.0);
         let time = self.time;
         let values = [
             format!("{} reqs", 1234 + (time as u32) * 10),
@@ -1196,68 +1243,126 @@ impl Gallery {
                 ..Default::default()
             },
         ];
+        // The card is as tall as what's in it at this width: each line is
+        // measured once, and the same heights size the card and lay it out.
+        let width = page.width() - 40.0;
+        let heading = |ui: &Ui, title: &str| Label::subheading().height(ui, title, width).max(20.0);
+        let mut column = Column::new();
+        let subheading = |ui: &Ui, column: &mut Column, above: f32, title: &'static str| {
+            let height = heading(ui, title);
+            column.push(above, height, move |ui, area| {
+                Label::subheading().show(ui, area.rect(), title);
+            });
+        };
+        subheading(ui, &mut column, 0.0, "Metric Cards (Directly using Card)");
         let columns = if page.width() >= 750.0 { 3 } else { 2 };
         // Each row as tall as its tallest card is at the cells' width.
-        let cell = (inner.width - 20.0 * (columns - 1) as f32) / columns as f32;
+        let cell = (width - 20.0 * (columns - 1) as f32) / columns as f32;
         let tallest = cards.iter().map(|c| c.height(ui, cell)).fold(0.0, f32::max);
-        let grid = |area: Rect| Grid::columns(area, columns, 20.0).with_cell_height(tallest);
-        let tiles = grid(rows.row(grid(inner).height(cards.len())));
-        for (i, metric) in cards.iter().enumerate() {
-            metric.show(ui, Area::root(tiles.cell(i)), self.glass);
-        }
-        rows.space(30.0);
-        let progress = group(ui, &mut rows, "Progress Bars", 72.0)
-            .split_left(400.0, 0.0)
-            .0;
-        let mut bars = Stack::new(progress, 30.0);
-        ProgressBar::new().show(ui, bars.row(8.0), 0.3);
-        let (bar, captions) = bars.row(34.0).split_top(8.0, 6.0);
-        ProgressBar::new().show(ui, bar, 0.65);
-        let [start, goal] = Flex::row(0.0).split(captions, [Size::FILL; 2]);
-        Label::muted().size(12.0).show(ui, start, "Start");
-        Label::muted()
-            .size(12.0)
-            .align(TextAlign::Right)
-            .show(ui, goal, "Goal");
-        rows.space(10.0);
-        let [first, second] = Flex::row(24.0).split(
-            group(ui, &mut rows, "Sparklines (Trend Lines)", 55.0),
-            [Size::FILL; 2],
+        let lines = cards.len().div_ceil(columns);
+        let glass = self.glass;
+        column.push(
+            20.0,
+            lines as f32 * (tallest + 20.0) - 20.0,
+            move |ui, area| {
+                let mut cards = cards.iter();
+                for line in area.even(Axis::Vertical, lines, 20.0) {
+                    for tile in line.even(Axis::Horizontal, columns, 20.0) {
+                        if let Some(metric) = cards.next() {
+                            metric.show(ui, tile, glass);
+                        }
+                    }
+                }
+            },
         );
-        Sparkline::new().show(ui, first, &[10.0, 15.0, 8.0, 25.0, 18.0, 30.0]);
-        Sparkline::new().color(SUCCESS).show(
-            ui,
-            second,
-            &[30.0, 25.0, 40.0, 35.0, 50.0, 45.0, 60.0],
-        );
-        rows.space(4.0);
-        let mut row = Strip::row(group(ui, &mut rows, "Units (Reusable Values)", 34.0), 10.0);
-        for (v, size) in [("1,245 reqs", 14.0), ("75.4 %", 20.0), ("4.2 GB", 28.0)] {
-            Label::new()
-                .size(size)
-                .weight(500)
-                .show(ui, row.leading(200.0), v);
-        }
+        subheading(ui, &mut column, 42.0, "Progress Bars");
+        column.push(12.0, 72.0, |ui, area| {
+            let progress = area.rect().split_left(400.0, 0.0).0;
+            let mut bars = Stack::new(progress, 30.0);
+            ProgressBar::new().show(ui, bars.row(8.0), 0.3);
+            let (bar, captions) = bars.row(34.0).split_top(8.0, 6.0);
+            ProgressBar::new().show(ui, bar, 0.65);
+            let [start, goal] = Flex::row(0.0).split(captions, [Size::FILL; 2]);
+            Label::muted().size(12.0).show(ui, start, "Start");
+            Label::muted()
+                .size(12.0)
+                .align(TextAlign::Right)
+                .show(ui, goal, "Goal");
+        });
+        subheading(ui, &mut column, 22.0, "Sparklines (Trend Lines)");
+        column.push(12.0, 55.0, |ui, area| {
+            let [first, second] = Flex::row(24.0).split(area.rect(), [Size::FILL; 2]);
+            Sparkline::new().show(ui, first, &[10.0, 15.0, 8.0, 25.0, 18.0, 30.0]);
+            Sparkline::new().color(SUCCESS).show(
+                ui,
+                second,
+                &[30.0, 25.0, 40.0, 35.0, 50.0, 45.0, 60.0],
+            );
+        });
+        subheading(ui, &mut column, 16.0, "Units (Reusable Values)");
+        // 200 apart where there's room; else as wide as each is, and one
+        // under the other if they don't fit side by side.
+        const UNITS: [(&str, f32); 3] = [("1,245 reqs", 14.0), ("75.4 %", 20.0), ("4.2 GB", 28.0)];
+        let unit = |size: f32| Label::new().size(size).weight(500);
+        let natural: Vec<f32> = UNITS
+            .iter()
+            .map(|(v, size)| unit(*size).width(ui, v).ceil() + 4.0)
+            .collect();
+        let roomy = width >= 620.0;
+        let side_by_side = roomy || natural.iter().sum::<f32>() + 20.0 <= width;
+        let tall = |size: f32| (size * 1.25).ceil().max(20.0);
+        let units_height = if side_by_side {
+            36.0
+        } else {
+            UNITS.iter().map(|(_, size)| tall(*size)).sum::<f32>() + 8.0
+        };
+        column.push(12.0, units_height, move |ui, area| {
+            let rect = area.rect();
+            let mut row = Strip::row(rect, 10.0);
+            let mut lines = Strip::column(rect, 4.0);
+            for ((v, size), natural) in UNITS.iter().zip(natural) {
+                let room = if side_by_side {
+                    row.leading(if roomy { 200.0 } else { natural })
+                } else {
+                    lines.leading(tall(*size))
+                };
+                unit(*size).show(ui, room, v);
+            }
+        });
+        let card = page.row(column.height() + 40.0);
+        self.card(ui, card);
+        column.show(ui, Area::root(card.inset(20.0)));
     }
 
     fn table(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "6. Table Component");
-        let card = page.row(394.0);
+        // The options run on to another line where one hasn't room for them.
+        const OPTIONS: usize = 5;
+        let inner = page.width() - 40.0;
+        let per_line = (((inner + 4.0) / 140.0).floor() as usize).clamp(1, OPTIONS);
+        let lines = OPTIONS.div_ceil(per_line);
+        let options_height = lines as f32 * 36.0 - 8.0;
+        let each = ((inner - 4.0 * (per_line - 1) as f32) / per_line as f32).min(156.0);
+        let card = page.row(options_height + 366.0);
         self.card(ui, card);
-        let (options, area) = card.inset(20.0).split_top(28.0, 20.0);
-        let mut options = Strip::row(options, 4.0);
-        let flags = [
+        let flags: [(&str, &mut bool); OPTIONS] = [
             ("Striped", &mut self.table.striped),
             ("Hoverable", &mut self.table.hoverable),
             ("Compact", &mut self.table.compact),
             ("Borderless", &mut self.table.borderless),
             ("Loading", &mut self.table.loading),
         ];
+        let (options, area) = card.inset(20.0).split_top(options_height, 20.0);
+        let mut options = Stack::new(options, 8.0);
+        let mut line = Strip::row(options.row(28.0), 4.0);
         for (i, (label, value)) in flags.into_iter().enumerate() {
+            if i > 0 && i % per_line == 0 {
+                line = Strip::row(options.row(28.0), 4.0);
+            }
             Checkbox::new().show(
                 ui,
                 &format!("table-option-{i}"),
-                options.leading(156.0),
+                line.leading(each),
                 label,
                 value,
             );
@@ -1330,14 +1435,14 @@ impl Gallery {
             PipelineColumn::new("done", "Done"),
         ];
         let board = PipelineBoard::new(&columns);
-        let card = page.row(20.0 + 26.0 + 20.0 + board.height(&self.pipeline) + 20.0);
+        let card = page.row(20.0 + 26.0 + 20.0 + board.height(&self.pipeline, page.width() - 40.0) + 20.0);
         self.card(ui, card);
         let (title, area) = card.inset(20.0).split_top(26.0, 20.0);
         Label::heading(18.0).show(ui, title, "PipelineBoard");
         let response = board.show(
             ui,
             "pipeline",
-            area,
+            Area::root(area),
             &mut self.pipeline,
             &mut self.pipeline_state,
             self.shift,
@@ -1357,23 +1462,33 @@ impl Gallery {
                 .0,
             12.0,
         );
-        if Button::new("Zoom")
-            .icon(Icon::Plus)
+        // Where the title hasn't room beside two "Zoom" buttons, they are
+        // only their icons.
+        let title = Label::heading(18.0);
+        let wide = header.rest().width >= 98.0 + 96.0 + 24.0 + title.width(ui, "Timeline");
+        let zoom = |icon| {
+            if wide {
+                Button::new("Zoom").icon(icon)
+            } else {
+                Button::icon_only(icon)
+            }
+        };
+        let (plus, minus) = if wide { (98.0, 96.0) } else { (40.0, 40.0) };
+        if zoom(Icon::Plus)
             .variant(ButtonVariant::Secondary)
-            .show(ui, "zoom-in", header.trailing(98.0))
+            .show(ui, "zoom-in", header.trailing(plus))
             .clicked
         {
             self.timeline_zoom = (self.timeline_zoom * 1.16).min(1.6);
         }
-        if Button::new("Zoom")
-            .icon(Icon::Minus)
+        if zoom(Icon::Minus)
             .variant(ButtonVariant::Secondary)
-            .show(ui, "zoom-out", header.trailing(96.0))
+            .show(ui, "zoom-out", header.trailing(minus))
             .clicked
         {
             self.timeline_zoom = (self.timeline_zoom / 1.16).max(0.6);
         }
-        Label::heading(18.0).show(ui, header.rest(), "Timeline");
+        title.ellipsis().show(ui, header.rest(), "Timeline");
         timeline.show(
             ui,
             "timeline",
@@ -1385,9 +1500,9 @@ impl Gallery {
 
     fn curve_editor(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "10. Curve Editor");
-        Label::muted().show(
+        paragraph(
             ui,
-            page.row(56.0),
+            page,
             "Any number over time. Drag a key to move it, double-click a curve to add one, \
              Delete to take one away; the toolbar reshapes the segment leaving the selected \
              key, and \"Add parameter\" turns one of the application's own numbers into a track.",
@@ -1395,13 +1510,24 @@ impl Gallery {
         let editor = CurveEditor::new(CURVE_SECONDS)
             .fps(CURVE_FPS)
             .options(&self.curve_options);
-        let height = CurveEditor::height(self.curves.tracks.len(), 6);
-        let card = page.row(20.0 + 26.0 + 16.0 + height + 20.0);
+        let width = page.width() - 40.0;
+        let height = CurveEditor::height_in(self.curves.tracks.len(), 6, width);
+        // The camera's value beside the title, or under it where the two
+        // haven't room side by side.
+        let heading_label = Label::heading(18.0);
+        let beside = width >= heading_label.width(ui, "CurveEditor") + 12.0 + 220.0;
+        let title_height = if beside { 26.0 } else { 26.0 + 4.0 + 20.0 };
+        let card = page.row(20.0 + title_height + 16.0 + height + 20.0);
         self.card(ui, card);
-        let (title, area) = card.inset(20.0).split_top(26.0, 16.0);
-        let (heading, readout) = title.split_right(220.0, 12.0);
-        Label::heading(18.0).show(ui, heading, "CurveEditor");
-        Label::muted().align(TextAlign::Right).show(
+        let (title, area) = card.inset(20.0).split_top(title_height, 16.0);
+        let (heading, readout) = if beside {
+            title.split_right(220.0, 12.0)
+        } else {
+            let (heading, readout) = title.split_top(26.0, 4.0);
+            (heading, readout)
+        };
+        heading_label.show(ui, heading, "CurveEditor");
+        Label::muted().align(if beside { TextAlign::Right } else { TextAlign::Left }).show(
             ui,
             readout,
             &self
@@ -1424,9 +1550,9 @@ impl Gallery {
 
     fn morph_reel(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "11. Morph Reel");
-        Label::muted().show(
+        paragraph(
             ui,
-            page.row(56.0),
+            page,
             "One shape through twelve UI states in seven bars at 120 BPM, driven by a cursor. Every frame is a pure function of time -- springs solved in closed form, drags computed from where the cursor is -- so it scrubs, steps and loops without a seam. The Dioxus gallery draws the same scene as SVG.",
         );
         let beat_length = self.reel.grid().beat_length();
@@ -1434,10 +1560,32 @@ impl Gallery {
             self.reel_time = (self.time - self.reel_anchor).rem_euclid(self.reel.duration());
             ui.output_mut().repaint_within(0.0);
         }
-        let card = page.row(560.0);
+        // The stage beside the controls; under 520 wide, above them, so
+        // neither is squeezed. The card is as tall as what's in it.
+        let width = page.width() - 40.0;
+        let stacked = width < 520.0;
+        let stage_size = if stacked { width.min(360.0) } else { 520.0_f32.min(width * 0.6) };
+        let side_width = if stacked { width } else { width - stage_size - 24.0 };
+        // As `Grid::fit` lays the states out at that width.
+        let per_row = ((side_width + 6.0) / 126.0).floor().max(1.0);
+        let state_rows = (REEL_STATES as f32 / per_row).ceil();
+        let states_height = state_rows * 30.0 + (state_rows - 1.0) * 6.0;
+        let side_height = 194.0 + 7.0 * 10.0 + 8.0 + GROUP_SPACE + states_height;
+        let card = page.row(
+            40.0 + if stacked {
+                stage_size + 24.0 + side_height
+            } else {
+                side_height.max(520.0)
+            },
+        );
         self.card(ui, card);
         let inner = card.inset(20.0);
-        let (stage, side) = inner.split_left(inner.height.min(inner.width * 0.6), 24.0);
+        let (stage, side) = if stacked {
+            let (stage, side) = inner.split_top(stage_size, 24.0);
+            (stage.center_horizontally(stage_size), side)
+        } else {
+            inner.split_left(stage_size, 24.0)
+        };
         MorphReel::new(&self.reel).show(ui, stage, self.reel_time);
 
         let mut rows = Stack::new(side, 10.0);
@@ -1506,9 +1654,13 @@ impl Gallery {
         // Jump to a state: the beat it begins on.
         subheading(ui, &mut rows, "States");
         let states: Vec<(f32, &str)> = std::iter::once((0.0, "Button"))
-            .chain(Reel::timeline().take(11).map(|(beat, state)| (beat, state.name())))
+            .chain(
+                Reel::timeline()
+                    .take(REEL_STATES - 1)
+                    .map(|(beat, state)| (beat, state.name())),
+            )
             .collect();
-        let grid = Grid::fit(rows.row(0.0), 120.0, 6.0).with_cell_height(30.0);
+        let grid = Grid::fit(side, 120.0, 6.0).with_cell_height(30.0);
         let area = rows.row(grid.height(states.len()));
         let grid = Grid::fit(area, 120.0, 6.0).with_cell_height(30.0);
         for (i, (start, name)) in states.iter().enumerate() {
@@ -1754,12 +1906,16 @@ impl Gallery {
         .into_iter()
         .map(|(fx, fy, label, shape)| {
             (
-                Rect::new(
-                    stage.x + fx * stage.width,
-                    stage.y + fy * stage.height,
-                    124.0,
-                    44.0,
-                ),
+                // Cut from the stage, so a node never runs off it.
+                stage
+                    .split_left(fx * stage.width, 0.0)
+                    .1
+                    .split_top(fy * stage.height, 0.0)
+                    .1
+                    .split_left(124.0, 0.0)
+                    .0
+                    .split_top(44.0, 0.0)
+                    .0,
                 label,
                 shape,
             )

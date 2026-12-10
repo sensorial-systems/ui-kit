@@ -226,6 +226,22 @@ impl Area {
         ui.with_clip(rect, |ui| body(ui, rect))
     }
 
+    /// What a view holds when it scrolls along `axis`: `length` long that
+    /// way (never shorter than the view) and as wide as the view across,
+    /// starting `offset` before the view does -- `offset` kept between 0 and
+    /// how far there is to scroll. Only what lies in the view is seen: draw
+    /// the content under the view's [`Area::canvas`].
+    pub fn scrolled(&self, axis: Axis, length: f32, offset: f32) -> Area {
+        let view = self.rect;
+        let length = length.max(self.length(axis));
+        let offset = offset.clamp(0.0, length - self.length(axis));
+        let rect = match axis {
+            Axis::Horizontal => Rect::new(view.x - offset, view.y, length, view.height),
+            Axis::Vertical => Rect::new(view.x, view.y - offset, view.width, length),
+        };
+        Area { rect }
+    }
+
     /// Room for something floating `width` by `height` beside `anchor` --
     /// a menu under its button, a submenu beside its row -- on `placement`'s
     /// side, or the other if that has more room for it; `gap` away from the
@@ -533,5 +549,16 @@ mod tests {
         let button = Rect::new(20.0, 250.0, 100.0, 30.0);
         let menu = Area::float(&ui, button, 160.0, 400.0, Placement::Below, 4.0).rect();
         assert_eq!(menu, Rect::new(20.0, 0.0, 160.0, 246.0));
+    }
+
+    #[test]
+    fn scrolled_content_starts_before_its_view_and_no_further_than_its_end() {
+        let view = Area::root(Rect::new(10.0, 0.0, 100.0, 50.0));
+        let content = view.scrolled(Axis::Horizontal, 300.0, 40.0).rect();
+        assert_eq!(content, Rect::new(-30.0, 0.0, 300.0, 50.0));
+        let end = view.scrolled(Axis::Horizontal, 300.0, 900.0).rect();
+        assert_eq!(end.right(), view.rect().right());
+        let short = view.scrolled(Axis::Horizontal, 60.0, 40.0).rect();
+        assert_eq!(short, view.rect());
     }
 }

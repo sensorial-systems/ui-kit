@@ -81,6 +81,20 @@ impl EditableText {
         }
     }
 
+    /// How tall it is `width` wide: while reading, as tall as its text
+    /// wraps to beside the Edit button (and no shorter than [`Self::height`]);
+    /// while editing, room for the toolbars.
+    pub fn height_in(&self, ui: &Ui, width: f32) -> f32 {
+        if self.editing {
+            return self.height();
+        }
+        let style = Self::text_style(ui);
+        let room = (width - 12.0 - 80.0).max(1.0);
+        let lines = ui.wrap_lines(&self.saved.text(), &style, room).len().max(1);
+        let line = SIZE * style.line_height.unwrap_or(1.25);
+        (lines as f32 * line + 24.0).ceil().max(self.height())
+    }
+
     /// Start editing a copy of the saved text.
     pub fn begin(&mut self) {
         self.draft = RichTextEditor::new(self.saved.clone());

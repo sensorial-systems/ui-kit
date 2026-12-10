@@ -28,6 +28,7 @@ mod pipeline;
 pub mod popup;
 mod radial_menu;
 mod segmented_bar;
+mod side_scroll;
 mod table;
 pub mod theme;
 mod timeline;
