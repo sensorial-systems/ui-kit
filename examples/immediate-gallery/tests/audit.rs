@@ -12,7 +12,7 @@ use ui_kit_immediate::audit::{texts, Fault, TextRule};
 use ui_kit_immediate::{Input, Ui};
 
 /// Each width, and the faults it still has.
-const KNOWN: [(f32, usize); 3] = [(360.0, 65), (768.0, 9), (1200.0, 4)];
+const KNOWN: [(f32, usize); 3] = [(360.0, 30), (768.0, 2), (1200.0, 1)];
 const HEIGHT: f32 = 800.0;
 
 /// Every fault on the page `width` wide, screen by screen, each once.
@@ -30,12 +30,7 @@ fn faults(width: f32) -> Vec<String> {
         // looked at on a screen it's wholly on (they overlap by a quarter).
         commands.retain(|c| c.rect.y >= 0.0 && c.rect.bottom() <= HEIGHT);
         let is_text = |kind: &str| kind == "label" || kind == "text";
-        for fault in texts(
-            &commands,
-            TextRule::default(),
-            |t, s| measure.text_width(t, s),
-            is_text,
-        ) {
+        for fault in texts(&commands, TextRule::default(), &measure, is_text) {
             let key = match &fault {
                 Fault::Spills { text, .. } => format!("spills: {text}"),
                 Fault::Small { text, .. } => format!("small: {text}"),

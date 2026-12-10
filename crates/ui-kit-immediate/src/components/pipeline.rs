@@ -171,7 +171,7 @@ impl<'a> PipelineBoard<'a> {
             let count_text = count.to_string();
             let (title, count_rect) =
                 heading.split_right(badge.width(ui, &count_text).max(24.0), 6.0);
-            Label::new().size(13.0).weight(600).show(
+            Label::new().size(13.0).weight(600).ellipsis().show(
                 ui,
                 title.inset_by(Insets::symmetric(2.0, 0.0)),
                 &column.label,
@@ -332,8 +332,12 @@ fn draw_card(ui: &mut Ui, rect: Rect, card: &PipelineCard, selected: bool) {
         panel(ui, stripe, color, [0.0; 4], 1.5);
         text = rest;
     }
-    Label::new()
-        .size(13.0)
-        .weight(500)
-        .show(ui, text.split_top(40.0, 0.0).0, &card.title);
+    // A card is as tall as the others, so its title is cut to the two
+    // lines it has room for rather than run past it.
+    Label::new().size(13.0).weight(500).show_clamped(
+        ui,
+        text.split_top(40.0, 0.0).0,
+        &card.title,
+        2,
+    );
 }

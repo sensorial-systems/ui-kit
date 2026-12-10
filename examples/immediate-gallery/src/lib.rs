@@ -10,7 +10,7 @@ use ui_kit_core::motion::BeatGrid;
 use ui_kit_core::{Point, Rect, RichText, Style, TextAlign, TextFormat, TextRun};
 use ui_kit_immediate::components::theme::{rgb, DANGER, INFO, SUCCESS, WARNING};
 use ui_kit_immediate::components::{
-    self as kit, section_heading, Answer, Badge, BarGroup, Bill, BillItem, Browser, BrowserState,
+    self as kit, section_heading, section_heading_height, Answer, Badge, BarGroup, Bill, BillItem, Browser, BrowserState,
     Button, ButtonVariant, Card, Checkbox, ColorField, ColorFieldState, ColorPicker,
     CurveEditor, CurveEditorState, DateTimePicker, DateTimePickerState, Dropdown, EditableText,
     FlowGraph, FlowNode, FormFlow, MorphReel,
@@ -440,8 +440,15 @@ impl Default for Gallery {
 
 /// A subheading and the row of content under it, `height` tall.
 fn group(ui: &mut Ui, rows: &mut Stack, title: &str, height: f32) -> Rect {
-    Label::subheading().show(ui, rows.row(20.0), title);
+    subheading(ui, rows, title);
     rows.row(height)
+}
+
+/// A subheading down `rows`, as tall as it wraps to (one line at least).
+fn subheading(ui: &mut Ui, rows: &mut Stack, title: &str) {
+    let label = Label::subheading();
+    let rect = rows.row(label.height(ui, title, rows.width()).max(20.0));
+    label.show(ui, rect, title);
 }
 
 impl Gallery {
@@ -581,11 +588,7 @@ impl Gallery {
             let border = ui.theme.palette.border;
             kit::panel(
                 &mut ui,
-                Rect {
-                    y: offset,
-                    height: thumb,
-                    ..track
-                },
+                track.split_top(offset, 0.0).1.split_top(thumb, 0.0).0,
                 border,
                 [0.0; 4],
                 4.0,
@@ -602,7 +605,7 @@ impl Gallery {
 
     fn section(&mut self, ui: &mut Ui, page: &mut Stack, title: &str) {
         page.space(SECTION_SPACE);
-        let row = page.row(24.0);
+        let row = page.row(section_heading_height(ui, title, page.width()));
         self.section_positions
             .insert(title.into(), row.y + self.scroll);
         section_heading(ui, row, title);
@@ -615,21 +618,23 @@ impl Gallery {
     fn header(&mut self, ui: &mut Ui, page: &mut Stack) {
         // A wide page puts the theme controls beside the title, a narrow one under it.
         let wide = page.width() >= 920.0;
-        let header = page.row(if wide { 84.0 } else { 168.0 });
+        // The title and the line under it, as tall as they wrap to.
+        const TITLE: &str = "Dioxus Component Gallery";
+        const INTRO: &str = "A premium collection of reusable and highly customizable components.";
+        let (title, intro_label) = (Label::heading(28.0).weight(700), Label::muted());
+        let width = if wide { page.width() - 460.0 } else { page.width() }.min(480.0);
+        let title_height = title.height(ui, TITLE, width).max(34.0);
+        let line_height = intro_label.height(ui, INTRO, width).max(22.0);
+        let words = (title_height + 8.0 + line_height).max(84.0);
+        let header = page.row(if wide { words } else { words + 84.0 });
         let (intro, controls) = if wide {
             header.split_right(460.0, 0.0)
         } else {
-            header.split_top(84.0, 0.0)
+            header.split_top(words, 0.0)
         };
         let mut intro = Strip::column(intro.split_left(480.0, 0.0).0, 8.0);
-        Label::heading(28.0)
-            .weight(700)
-            .show(ui, intro.leading(34.0), "Dioxus Component Gallery");
-        Label::muted().show(
-            ui,
-            intro.leading(22.0),
-            "A premium collection of reusable and highly customizable components.",
-        );
+        title.show(ui, intro.leading(title_height), TITLE);
+        intro_label.show(ui, intro.leading(line_height), INTRO);
         let [theme, glass] = Flex::row(20.0).split(controls, [Size::Fixed(220.0); 2]);
         let mut theme = Strip::column(theme, 6.0);
         Label::new()
@@ -684,7 +689,7 @@ impl Gallery {
         self.card(ui, card);
         let items = nav_items();
         let mut rows = Stack::new(card.inset(20.0), 12.0);
-        Label::subheading().show(ui, rows.row(20.0), "Horizontal Menu");
+        subheading(ui, &mut rows, "Horizontal Menu");
         let widths = [112.0, 116.0, 76.0, 120.0];
         let menu = Menu::horizontal(&items).widths(&widths);
         let bar = rows.row(38.0).split_left(menu.extent(ui), 0.0).0;
@@ -692,7 +697,7 @@ impl Gallery {
             self.selected = id;
         }
         rows.space(6.0);
-        Label::subheading().show(ui, rows.row(20.0), "Vertical Menu");
+        subheading(ui, &mut rows, "Vertical Menu");
         let menu = Menu::vertical(&items);
         let list = rows.row(menu.extent(ui)).split_left(240.0, 0.0).0;
         if let Some(id) = menu.show(ui, "vertical", list, &mut self.vertical_menu) {
@@ -1070,13 +1075,13 @@ impl Gallery {
         let card = page.row(620.0);
         self.card(ui, card);
         let mut rows = Stack::new(card.inset(20.0), 12.0);
-        Label::subheading().show(ui, rows.row(20.0), "Badges (Variants, Sizes & Styles)");
+        subheading(ui, &mut rows, "Badges (Variants, Sizes & Styles)");
         for (caption, caption_width, height, large) in [
             ("Normal:", 70.0, 26.0, false),
             ("Large & Borderless (Metrics Style):", 255.0, 32.0, true),
         ] {
             let mut row = Strip::row(rows.row(36.0), 10.0);
-            Label::muted().size(13.0).show(
+            Label::muted().size(13.0).ellipsis().show(
                 ui,
                 row.leading(caption_width).split_top(30.0, 0.0).0,
                 caption,
@@ -1093,7 +1098,7 @@ impl Gallery {
                 badge.show(ui, row.leading(88.0).split_top(height, 0.0).0, label);
             }
         }
-        Label::subheading().show(ui, rows.row(20.0), "Notifications");
+        subheading(ui, &mut rows, "Notifications");
         for (title, body, variant) in [
             (
                 "System Update",
@@ -1116,9 +1121,11 @@ impl Gallery {
                 StatusVariant::Error,
             ),
         ] {
-            Notification::new(variant).show(ui, rows.row(Notification::HEIGHT), title, body);
+            let note = Notification::new(variant);
+            let height = note.height(ui, title, body, rows.width());
+            note.show(ui, Area::root(rows.row(height)), title, body);
         }
-        Label::subheading().show(ui, rows.row(20.0), "Spinners (Sizes & Variants)");
+        subheading(ui, &mut rows, "Spinners (Sizes & Variants)");
         let mut row = Strip::row(rows.row(32.0), 11.0);
         for (size, label) in [(16.0, "Small"), (24.0, "Medium"), (32.0, "Large")] {
             let (spinner, caption) = row.leading(144.0).split_left(32.0, 12.0);
@@ -1154,7 +1161,7 @@ impl Gallery {
         self.card(ui, card);
         let inner = card.inset(20.0);
         let mut rows = Stack::new(inner, 12.0);
-        Label::subheading().show(ui, rows.row(20.0), "Metric Cards (Directly using Card)");
+        subheading(ui, &mut rows, "Metric Cards (Directly using Card)");
         rows.space(8.0);
         let time = self.time;
         let values = [
@@ -1408,10 +1415,7 @@ impl Gallery {
         editor.show(
             ui,
             "gallery-curves",
-            Rect {
-                height,
-                ..area
-            },
+            area.split_top(height, 0.0).0,
             &mut self.curves,
             &mut self.curves_state,
             &mut self.curve_time,
@@ -1500,7 +1504,7 @@ impl Gallery {
         }
         rows.space(GROUP_SPACE);
         // Jump to a state: the beat it begins on.
-        Label::subheading().show(ui, rows.row(20.0), "States");
+        subheading(ui, &mut rows, "States");
         let states: Vec<(f32, &str)> = std::iter::once((0.0, "Button"))
             .chain(Reel::timeline().take(11).map(|(beat, state)| (beat, state.name())))
             .collect();
@@ -1681,7 +1685,7 @@ impl Gallery {
             "Editable",
             &mut self.tree_edit,
         );
-        Label::heading(18.0).show(
+        Label::heading(18.0).ellipsis().show(
             ui,
             header.rest(),
             "Hierarchy Graph (Mind Map / Org Structure)",
@@ -1729,7 +1733,7 @@ impl Gallery {
 
         let card = page.row(370.0);
         self.card(ui, card);
-        Label::heading(18.0).show(
+        Label::heading(18.0).ellipsis().show(
             ui,
             card.inset_by(Insets::new(20.0, 18.0, 20.0, 0.0))
                 .split_top(30.0, 0.0)
@@ -1795,7 +1799,7 @@ impl Gallery {
             .enumerate()
         {
             let mut column = Strip::column(half.split_left(400.0, 0.0).0, 0.0);
-            Label::heading(18.0).show(
+            Label::heading(18.0).ellipsis().show(
                 ui,
                 column.leading(28.0),
                 ["Pie Chart", "Donut Chart (Center Info)"][i],
@@ -1821,8 +1825,10 @@ impl Gallery {
         let card = page.row(390.0);
         self.card(ui, card);
         let mut rows = Strip::column(card.inset(20.0), 18.0);
-        Label::heading(18.0).show(ui, rows.leading(28.0), "Stacked Bar Charts");
-        Label::subheading().show(
+        Label::heading(18.0)
+            .ellipsis()
+            .show(ui, rows.leading(28.0), "Stacked Bar Charts");
+        Label::subheading().ellipsis().show(
             ui,
             rows.leading(20.0),
             "Horizontal Stacked Bar Chart (Normalized 100%)",
@@ -1849,7 +1855,7 @@ impl Gallery {
             .vertical()
             .bars(44.0, 136.0);
         let chart = rows.trailing(vertical.extent());
-        Label::subheading().show(
+        Label::subheading().ellipsis().show(
             ui,
             rows.trailing(20.0),
             "Vertical Stacked Bar Chart (Absolute Values)",
@@ -1862,19 +1868,23 @@ impl Gallery {
     fn graph_card(&self, ui: &mut Ui, card: Rect, title: &str, subtitle: Option<&str>) -> Rect {
         self.card(ui, card);
         let mut column = Strip::column(card.inset_by(Insets::new(20.0, 18.0, 20.0, 20.0)), 4.0);
-        // The title keeps clear of the zoom controls.
-        Label::heading(18.0).show(
+        // The title keeps clear of the zoom controls; it and the subtitle
+        // are as tall as they wrap to, and the graph has what's left.
+        let width = column.rest().width;
+        let heading = Label::heading(18.0);
+        let height = heading.height(ui, title, width - 160.0).max(30.0);
+        heading.show(
             ui,
             column
-                .leading(30.0)
+                .leading(height)
                 .inset_by(Insets::new(0.0, 0.0, 160.0, 0.0)),
             title,
         );
         match subtitle {
             Some(subtitle) => {
-                Label::muted()
-                    .size(13.0)
-                    .show(ui, column.leading(24.0), subtitle);
+                let line = Label::muted().size(13.0);
+                let height = line.height(ui, subtitle, width).max(24.0);
+                line.show(ui, column.leading(height), subtitle);
                 column.skip_leading(8.0);
             }
             None => column.skip_leading(16.0),
@@ -1899,12 +1909,10 @@ impl Gallery {
                     "Confirm Action",
                 );
                 Label::new().size(16.0).show(ui, column.leading(68.0), "Are you sure you want to perform this action? This operation will affect the active configuration.");
-                Notification::new(StatusVariant::Warning).show(
-                    ui,
-                    column.leading(68.0),
-                    "Warning",
-                    "This operation cannot be undone.",
-                );
+                let (title, body) = ("Warning", "This operation cannot be undone.");
+                let note = Notification::new(StatusVariant::Warning);
+                let height = note.height(ui, title, body, column.rest().width);
+                note.show(ui, Area::root(column.leading(height)), title, body);
                 let mut buttons = Strip::row(column.trailing(38.0), 12.0);
                 let confirm = buttons.trailing(118.0);
                 let cancel = buttons.trailing(110.0);

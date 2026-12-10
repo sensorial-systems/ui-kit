@@ -11,7 +11,7 @@
 //!   small to read ([`Fault::Small`]), and two texts drawn over each other
 //!   ([`Fault::Collide`]).
 
-use crate::{DrawCommand, Style, TextAlign, TextOverflow};
+use crate::{DrawCommand, Style, TextAlign, TextOverflow, Ui};
 use ui_kit_core::Rect;
 
 /// How much of `a` and `b` is shared: the rect, when they share more than
@@ -196,29 +196,6 @@ fn ink(command: &DrawCommand, width: f32) -> Rect {
     Rect::new(x, r.y + 0.5 * (r.height - h), width, h)
 }
 
-/// `text` broken into lines no wider than `width`, at spaces, as the
-/// renderer breaks text that wraps.
-fn wrap(text: &str, width: f32, measure: &impl Fn(&str) -> f32) -> Vec<String> {
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split(' ') {
-            let candidate = if line.is_empty() {
-                word.to_string()
-            } else {
-                format!("{line} {word}")
-            };
-            if line.is_empty() || measure(&candidate) <= width {
-                line = candidate;
-            } else {
-                lines.push(std::mem::replace(&mut line, word.to_string()));
-            }
-        }
-        lines.push(line);
-    }
-    lines
-}
-
 /// Where text that wraps lies: its lines, as wide as the widest, set from
 /// the top of its box down (mid-box when they fit), a line height apart.
 fn wrapped_ink(command: &DrawCommand, lines: usize, width: f32) -> Rect {
@@ -234,13 +211,15 @@ fn wrapped_ink(command: &DrawCommand, lines: usize, width: f32) -> Rect {
 }
 
 /// The faults in the text of a frame's `commands` (in screen units, their
-/// transforms resolved), `measure` giving a string's width in a style.
-/// Text that wraps is broken into lines as the renderer breaks it, and
+/// transforms resolved), measured and broken into lines by `ui` as the
+/// frame's own layout measured and broke them. Text that wraps is broken
+/// into lines as the renderer breaks it, and
 /// spills when its lines are taller than its box; text that ends in an
 /// ellipsis never spills; text that's clipped spills when it's wider. A
 /// command is text if `is_text` says so of its kind (ui-kit's own are
 /// "label" and "text").
-pub fn texts(commands: &[DrawCommand], rule: TextRule, measure: impl Fn(&str, &Style) -> f32, is_text: impl Fn(&str) -> bool) -> Vec<Fault> {
+pub fn texts(commands: &[DrawCommand], rule: TextRule, ui: &Ui, is_text: impl Fn(&str) -> bool) -> Vec<Fault> {
+    let measure = |text: &str, style: &Style| ui.text_width(text, style);
     let mut faults = Vec::new();
     let mut seen: Vec<(&DrawCommand, Rect)> = Vec::new();
     for command in commands {
@@ -267,7 +246,7 @@ pub fn texts(commands: &[DrawCommand], rule: TextRule, measure: impl Fn(&str, &S
         // too, and what's cut off is lost.
         let (lies, over) = match style.overflow {
             TextOverflow::Wrap if one_line > room || command.text.contains('\n') => {
-                let lines = wrap(&command.text, room, &|s| measure(s, style));
+                let lines = ui.wrap_lines(&command.text, style, room.max(1.0));
                 let widest = lines.iter().map(|l| measure(l, style)).fold(0.0, f32::max);
                 let lies = wrapped_ink(command, lines.len(), widest.min(room));
                 (lies, lies.height - command.rect.height)
@@ -385,7 +364,9 @@ mod tests {
     }
 
     fn faults(commands: &[DrawCommand]) -> Vec<Fault> {
-        texts(commands, TextRule::default(), measure, |_| true)
+        let mut ui = crate::Ui::default();
+        ui.set_text_measure(measure);
+        texts(commands, TextRule::default(), &ui, |_| true)
     }
 
     #[test]

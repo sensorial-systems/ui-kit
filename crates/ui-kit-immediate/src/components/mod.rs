@@ -42,7 +42,7 @@ pub use color_picker::{
     hsv, parse_hex, ColorField, ColorFieldState, ColorPicker, ColorPickerMode, PRESETS,
 };
 pub use containers::{
-    card_header, empty_state, section_heading, stat_row, Bill, BillItem, Browser, BrowserEvent,
+    card_header, empty_state, section_heading, section_heading_height, stat_row, Bill, BillItem, Browser, BrowserEvent,
     BrowserState, MetricCard, MetricChart, Modal,
 };
 pub use curve_editor::{

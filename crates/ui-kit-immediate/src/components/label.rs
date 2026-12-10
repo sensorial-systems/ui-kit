@@ -145,6 +145,33 @@ impl Label {
         }
     }
 
+    /// Draws `text` wrapped into `rect`, in as many lines as `rect` holds
+    /// and at most `most`, the last ending in an ellipsis where the text is
+    /// cut: text in a box of fixed size that never runs past it. The lines
+    /// sit in the middle of `rect`, as one wrapped label would.
+    pub fn show_clamped(&self, ui: &mut Ui, rect: Rect, text: &str, most: usize) {
+        let style = self.style(ui);
+        let line = self.size * style.line_height.unwrap_or(LINE_HEIGHT);
+        let room = ((rect.height + 0.5) / line).floor().max(1.0) as usize;
+        let fit = room.min(most.max(1));
+        let mut lines = ui.wrap_lines(text, &style, rect.width.max(1.0));
+        // Text that fits is drawn as it always is, as one label.
+        if lines.len() <= fit {
+            self.overflow(TextOverflow::Wrap).show(ui, rect, text);
+            return;
+        }
+        let rest = lines.split_off(fit - 1).join(" ");
+        lines.push(rest);
+        let single = self.ellipsis();
+        let block = lines.len() as f32 * line;
+        let mut rows = rect.split_top((rect.height - block).max(0.0) * 0.5, 0.0).1;
+        for text in &lines {
+            let (at, rest) = rows.split_top(line, 0.0);
+            single.show(ui, at, text);
+            rows = rest;
+        }
+    }
+
     pub fn show(&self, ui: &mut Ui, rect: Rect, text: &str) {
         let style = self.style(ui);
         ui.with_style(style, |ui| ui.label(rect, text));

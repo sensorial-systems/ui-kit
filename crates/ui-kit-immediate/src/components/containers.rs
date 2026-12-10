@@ -12,11 +12,20 @@ use crate::vector::line;
 use crate::{Area, Column, Flex, Insets, Key, Layer, Side, Size, Strip, Ui};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
 
+/// The bar before a section title, and the room between them.
+const SECTION_BAR: (f32, f32) = (4.0, 12.0);
+
 /// A section title with an accent bar before it.
 pub fn section_heading(ui: &mut Ui, rect: Rect, title: &str) {
-    let (bar, text) = rect.split_left(4.0, 12.0);
+    let (bar, text) = rect.split_left(SECTION_BAR.0, SECTION_BAR.1);
     panel(ui, bar, ui.theme.palette.accent, [0.0; 4], 0.0);
     Label::heading(20.0).show(ui, text, title);
+}
+
+/// How tall a [`section_heading`] `width` wide is: its title wraps.
+pub fn section_heading_height(ui: &Ui, title: &str, width: f32) -> f32 {
+    let text = width - SECTION_BAR.0 - SECTION_BAR.1;
+    Label::heading(20.0).height(ui, title, text).max(24.0)
 }
 
 /// A line of a [`Bill`].

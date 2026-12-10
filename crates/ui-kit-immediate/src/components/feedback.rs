@@ -1,7 +1,7 @@
 use super::card::panel;
 use super::theme::{base, with_alpha, DANGER, INFO, SUCCESS, WARNING};
 use super::Label;
-use crate::{Response, Strip, Ui};
+use crate::{Area, Response, Side, Ui};
 use ui_kit_core::{Color, Rect, Style, TextAlign};
 
 /// What a badge or notification is about, which decides its colour.
@@ -112,24 +112,44 @@ impl Notification {
         Self { variant }
     }
 
-    /// How tall a notification is.
-    pub const HEIGHT: f32 = 66.0;
+    const INSETS: crate::Insets = crate::Insets::symmetric(16.0, 8.0);
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect, title: &str, body: &str) {
+    fn title(color: Color) -> Label {
+        Label::new().weight(600).color(color)
+    }
+
+    fn body() -> Label {
+        Label::new().size(13.0)
+    }
+
+    /// How tall it is `width` wide: its title and body wrap.
+    pub fn height(&self, ui: &Ui, title: &str, body: &str, width: f32) -> f32 {
+        let inner = width - Self::INSETS.horizontal();
+        let title = Self::title([0.0; 4]).height(ui, title, inner).max(24.0);
+        let body = Self::body().height(ui, body, inner).max(22.0);
+        Self::INSETS.vertical() + title + 2.0 + body
+    }
+
+    pub fn show(&self, ui: &mut Ui, area: Area, title: &str, body: &str) {
         let color = self.variant.color(ui);
         panel(
             ui,
-            rect,
+            area.rect(),
             with_alpha(color, 0.08),
             with_alpha(color, 0.2),
             10.0,
         );
-        let mut lines = Strip::column(rect.inset_by(crate::Insets::symmetric(16.0, 8.0)), 2.0);
-        Label::new()
-            .weight(600)
-            .color(color)
-            .show(ui, lines.leading(24.0), title);
-        Label::new().size(13.0).show(ui, lines.leading(22.0), body);
+        let mut lines = area.inset(Self::INSETS);
+        let heading = Self::title(color);
+        let height = heading.height(ui, title, lines.width()).max(24.0);
+        if let Some(at) = lines.take(Side::Top, height, 2.0) {
+            heading.show(ui, at.rect(), title);
+        }
+        let text = Self::body();
+        let height = text.height(ui, body, lines.width()).max(22.0);
+        if let Some(at) = lines.take(Side::Top, height, 0.0) {
+            text.show(ui, at.rect(), body);
+        }
     }
 }
 

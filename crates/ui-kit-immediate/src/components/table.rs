@@ -275,7 +275,9 @@ impl<'a> Table<'a> {
                             TableCell::Muted(_) => Label::muted(),
                             _ => Label::new(),
                         };
-                        label.align(column.align).show(
+                        // A row is one line tall: a cell too long for it ends in
+                        // an ellipsis rather than run into the row under it.
+                        label.align(column.align).ellipsis().show(
                             ui,
                             area.inset_by(Insets::new(12.0, 0.0, 8.0, 0.0)),
                             text,

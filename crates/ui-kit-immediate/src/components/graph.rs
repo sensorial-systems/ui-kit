@@ -87,9 +87,16 @@ impl GraphCamera {
         }
     }
 
+    /// The least a graph is scaled down to fit its area: its smallest text
+    /// (11) still 8 across. An area too small for the whole graph at that
+    /// shows part of it, the rest a pan away, rather than all of it too
+    /// small to read.
+    const READABLE: f32 = 8.0 / 11.0;
+
     /// Where a point of a `width` × `height` layout lands in `area`.
     fn transform(&self, area: Rect, width: f32, height: f32) -> (f32, impl Fn(Point) -> Point) {
-        let scale = (area.width / width).min(area.height / height) * self.zoom;
+        let fit = (area.width / width).min(area.height / height);
+        let scale = fit.max(Self::READABLE) * self.zoom;
         let middle = center(area);
         let pan = self.pan;
         (scale, move |pt: Point| {
