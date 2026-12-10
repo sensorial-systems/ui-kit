@@ -9,7 +9,7 @@ use super::theme::with_alpha;
 use super::Label;
 use crate::icon::Icon;
 use crate::vector::line;
-use crate::{Flex, Insets, Key, Layer, Size, Stack, Strip, Ui};
+use crate::{Area, Column, Flex, Insets, Key, Layer, Side, Size, Strip, Ui};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
 
 /// A section title with an accent bar before it.
@@ -53,54 +53,72 @@ pub struct Bill<'a> {
     pub note: &'a str,
 }
 
-impl Bill<'_> {
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
-        let p = ui.theme.palette;
-        let mut column = Strip::column(rect, 14.0);
-        Label::muted()
-            .size(11.0)
-            .weight(700)
-            .show(ui, column.leading(22.0), self.kicker);
-        Label::heading(20.0).show(ui, column.leading(30.0), self.number);
+impl<'a> Bill<'a> {
+    /// How tall it is `width` wide.
+    pub fn height(&self, ui: &Ui, width: f32) -> f32 {
+        self.column(ui, width).height()
+    }
+
+    pub fn show(&self, ui: &mut Ui, area: Area) {
+        self.column(ui, area.width()).show(ui, area);
+    }
+
+    /// Its lines `width` wide, each as tall as its text wraps to.
+    fn column(&self, ui: &Ui, width: f32) -> Column<'a> {
+        let border = ui.theme.palette.border;
+        let mut column = Column::new();
+        let kicker = Label::muted().size(11.0).weight(700).ellipsis();
+        let text = self.kicker;
+        column.push(0.0, 22.0, move |ui, at| kicker.show(ui, at.rect(), text));
+        let number = Label::heading(20.0).ellipsis();
+        let text = self.number;
+        column.push(14.0, 30.0, move |ui, at| number.show(ui, at.rect(), text));
         let (text, variant) = self.status;
-        let badge = Badge::new(variant);
-        let width = badge.width(ui, text).max(92.0);
-        badge.show(ui, column.leading(24.0).split_left(width, 0.0).0, text);
-        column.skip_leading(8.0);
-        let note = column.trailing(44.0);
-        let total = column.trailing(30.0);
-        let mut lines = Stack::new(column.rest(), 8.0);
-        for item in self.items {
-            let row = lines.row(56.0);
-            let (name, details) = row.split_top(24.0, 2.0);
-            Label::new()
-                .size(13.0)
-                .weight(500)
-                .show(ui, name, &item.label);
-            let [quantity, amount] = Flex::row(0.0).split(
-                details.split_top(20.0, 0.0).0,
-                [Size::Fill(0.55), Size::Fill(0.45)],
-            );
-            Label::muted().size(11.0).show(ui, quantity, &item.quantity);
-            Label::new()
-                .size(13.0)
-                .weight(600)
-                .align(TextAlign::Right)
-                .show(ui, amount, &item.amount);
-            line(
-                ui,
-                Point::new(row.x, row.bottom()),
-                Point::new(row.right(), row.bottom()),
-                1.0,
-                p.border,
-            );
+        column.push(14.0, 24.0, move |ui, mut at| {
+            let badge = Badge::new(variant);
+            let width = badge.width(ui, text).max(92.0);
+            badge.show(ui, at.take_at_most(Side::Left, width, 0.0).rect(), text);
+        });
+        let name = Label::new().size(13.0).weight(500);
+        for (i, item) in self.items.iter().enumerate() {
+            let name_height = name.height(ui, &item.label, width).max(24.0);
+            let above = if i == 0 { 22.0 } else { 8.0 };
+            column.push(above, name_height + 2.0 + 20.0 + 10.0, move |ui, mut at| {
+                let rule = at.rect();
+                if let Some(at) = at.take(Side::Top, name_height, 2.0) {
+                    name.show(ui, at.rect(), &item.label);
+                }
+                if let Some(mut details) = at.take(Side::Top, 20.0, 0.0) {
+                    let amount = Label::new().size(13.0).weight(600).right().ellipsis();
+                    let width = amount.width(ui, &item.amount);
+                    let figure = details.take_at_most(Side::Right, width, 8.0);
+                    amount.show(ui, figure.rect(), &item.amount);
+                    let quantity = Label::muted().size(11.0).ellipsis();
+                    quantity.show(ui, details.rect(), &item.quantity);
+                }
+                let bottom = Point::new(rule.x, rule.bottom());
+                line(
+                    ui,
+                    bottom,
+                    Point::new(rule.right(), rule.bottom()),
+                    1.0,
+                    border,
+                );
+            });
         }
-        let [caption, sum] = Flex::row(0.0).split(total, [Size::Fill(0.45), Size::Fill(0.55)]);
-        Label::heading(18.0).show(ui, caption, "Total");
-        Label::heading(20.0)
-            .align(TextAlign::Right)
-            .show(ui, sum, self.total);
-        Label::muted().size(12.0).show(ui, note, self.note);
+        let total = self.total;
+        column.push(14.0, 30.0, move |ui, mut at| {
+            let sum = Label::heading(20.0).right().ellipsis();
+            let figure = at.take_at_most(Side::Right, sum.width(ui, total), 8.0);
+            sum.show(ui, figure.rect(), total);
+            Label::heading(18.0).ellipsis().show(ui, at.rect(), "Total");
+        });
+        let note = Label::muted().size(12.0);
+        let text = self.note;
+        column.push(14.0, note.height(ui, text, width), move |ui, at| {
+            note.show(ui, at.rect(), text)
+        });
+        column
     }
 }
 
@@ -123,28 +141,59 @@ pub struct MetricCard<'a> {
 }
 
 impl MetricCard<'_> {
-    pub const HEIGHT: f32 = 124.0;
+    const INSETS: Insets = Insets::symmetric(16.0, 14.0);
+    const CHART: f32 = 26.0;
+    const VALUE: f32 = 36.0;
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect, glass: f32) {
-        Card::new().glass(glass).show(ui, rect);
-        let inside = rect.inset_by(Insets::symmetric(16.0, 14.0));
-        let (heading, chart) = inside.split_bottom(26.0, 0.0);
-        let mut lines = Stack::new(heading, 8.0);
-        Label::muted()
-            .size(13.0)
-            .weight(500)
-            .show(ui, lines.row(20.0), self.label);
-        let mut value = Label::heading(28.0);
-        if let Some(color) = self.color {
-            value = value.color(color);
+    fn caption() -> Label {
+        Label::muted().size(13.0).weight(500)
+    }
+
+    /// Its value's label, set smaller where the value is wider than `width`
+    /// at its full size (down to 16), and ending in an ellipsis below that.
+    fn value(&self, ui: &Ui, width: f32) -> Label {
+        let full = Label::heading(28.0);
+        let wide = full.width(ui, self.value);
+        // Sizes are snapped and glyphs hinted where they're drawn: a size
+        // that fits to the pixel can come out a hair too wide, so it's
+        // rounded down, with a little to spare.
+        let size = if wide > width {
+            (28.0 * 0.95 * width / wide).floor().max(16.0)
+        } else {
+            28.0
+        };
+        let value = Label::heading(size).ellipsis();
+        match self.color {
+            Some(color) => value.color(color),
+            None => value,
         }
-        value.show(ui, lines.row(36.0), self.value);
+    }
+
+    /// How tall it is `width` wide: its label wraps.
+    pub fn height(&self, ui: &Ui, width: f32) -> f32 {
+        let inner = width - Self::INSETS.horizontal();
+        let caption = Self::caption().height(ui, self.label, inner).max(20.0);
+        Self::INSETS.vertical() + caption + 8.0 + Self::VALUE + Self::CHART
+    }
+
+    pub fn show(&self, ui: &mut Ui, area: Area, glass: f32) {
+        Card::new().glass(glass).show(ui, area.rect());
+        let mut inside = area.inset(Self::INSETS);
+        let chart = inside.take_at_most(Side::Bottom, Self::CHART, 0.0);
+        let caption = Self::caption();
+        let caption_height = caption.height(ui, self.label, inside.width()).max(20.0);
+        if let Some(at) = inside.take(Side::Top, caption_height, 8.0) {
+            caption.show(ui, at.rect(), self.label);
+        }
+        if let Some(at) = inside.take(Side::Top, Self::VALUE, 0.0) {
+            self.value(ui, at.width()).show(ui, at.rect(), self.value);
+        }
         match self.chart {
             MetricChart::None => {}
             MetricChart::Progress(fraction) => {
-                ProgressBar::new().show(ui, chart.center_vertically(8.0), fraction)
+                ProgressBar::new().show(ui, chart.middle_band(8.0).rect(), fraction)
             }
-            MetricChart::Sparkline(values) => Sparkline::new().show(ui, chart, values),
+            MetricChart::Sparkline(values) => Sparkline::new().show(ui, chart.rect(), values),
         }
     }
 }

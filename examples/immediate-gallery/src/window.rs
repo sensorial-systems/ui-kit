@@ -72,6 +72,20 @@ fn snapshot(path: &str, args: &[String]) -> Result<()> {
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let gpu = GpuContext::new(Arc::new(device), Arc::new(queue));
+    // `--size 360x800` captures it that large: a phone, a tablet.
+    let (width, height) = match args.iter().position(|a| a == "--size") {
+        Some(i) => {
+            let size = args
+                .get(i + 1)
+                .ok_or_else(|| anyhow::anyhow!("missing size"))?;
+            let (w, h) = size
+                .split_once('x')
+                .ok_or_else(|| anyhow::anyhow!("size is WIDTHxHEIGHT: {size}"))?;
+            (w.parse::<u32>()?, h.parse::<u32>()?)
+        }
+        None => (1200, 850),
+    };
+    let (w, h) = (width as f32, height as f32);
     let mut gallery = Gallery::default();
     let mut renderer = WgpuRenderer::with_custom(
         &gpu,
@@ -92,7 +106,7 @@ fn snapshot(path: &str, args: &[String]) -> Result<()> {
     let measure = renderer.text_measurer();
     gallery.set_text_measure(move |text, style| measure.width(text, style));
     gallery.dark = gallery.sensorial || args.iter().any(|a| a == "--dark");
-    gallery.frame(Input::default(), 1200.0, 850.0, 0.0);
+    gallery.frame(Input::default(), w, h, 0.0);
     if let Some(i) = args.iter().position(|a| a == "--scroll") {
         gallery.scroll_by(
             args.get(i + 1)
@@ -117,21 +131,21 @@ fn snapshot(path: &str, args: &[String]) -> Result<()> {
     };
     for pair in args.windows(2).filter(|pair| pair[0] == "--click") {
         let pointer = locate(&mut gallery, &pair[1])?;
-        gallery.frame(at(pointer, true), 1200.0, 850.0, 0.0);
-        gallery.frame(at(pointer, false), 1200.0, 850.0, 0.0);
+        gallery.frame(at(pointer, true), w, h, 0.0);
+        gallery.frame(at(pointer, false), w, h, 0.0);
     }
     // `--drag FROM TO` presses on FROM and holds it over TO for the capture.
     let mut held = Input::default();
     for triple in args.windows(3).filter(|triple| triple[0] == "--drag") {
         let from = locate(&mut gallery, &triple[1])?;
         let to = locate(&mut gallery, &triple[2])?;
-        gallery.frame(at(from, false), 1200.0, 850.0, 0.0);
-        gallery.frame(at(from, true), 1200.0, 850.0, 0.0);
+        gallery.frame(at(from, false), w, h, 0.0);
+        gallery.frame(at(from, true), w, h, 0.0);
         held = at(Point::new(to.x, to.y + 40.0), true);
-        gallery.frame(held.clone(), 1200.0, 850.0, 0.0);
+        gallery.frame(held.clone(), w, h, 0.0);
     }
-    let commands = gallery.frame(held, 1200.0, 850.0, 0.0);
-    let target = renderer.create_texture(1200, 850)?;
+    let commands = gallery.frame(held, w, h, 0.0);
+    let target = renderer.create_texture(width, height)?;
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     renderer.render(
         &mut WgpuFrame {
@@ -141,10 +155,10 @@ fn snapshot(path: &str, args: &[String]) -> Result<()> {
         },
         &commands,
     )?;
-    let pitch = 4864;
+    let pitch = (width as u64 * 4).div_ceil(256) * 256;
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: pitch * 850,
+        size: pitch * height as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -155,12 +169,12 @@ fn snapshot(path: &str, args: &[String]) -> Result<()> {
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(pitch as u32),
-                rows_per_image: Some(850),
+                rows_per_image: Some(height),
             },
         },
         wgpu::Extent3d {
-            width: 1200,
-            height: 850,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
     );
@@ -174,9 +188,9 @@ fn snapshot(path: &str, args: &[String]) -> Result<()> {
     let mapped = buffer.slice(..).get_mapped_range()?;
     let data: Vec<u8> = mapped
         .chunks(pitch as usize)
-        .flat_map(|row| row[..4800].iter().copied())
+        .flat_map(|row| row[..width as usize * 4].iter().copied())
         .collect();
-    let mut png = png::Encoder::new(std::fs::File::create(path)?, 1200, 850);
+    let mut png = png::Encoder::new(std::fs::File::create(path)?, width, height);
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);
     png.write_header()?.write_image_data(&data)?;

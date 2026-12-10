@@ -1,4 +1,5 @@
 //! Immediate host: interaction state and rendering commands, independent of wgpu.
+pub mod area;
 pub mod audit;
 pub mod autoscroll;
 pub mod components;
@@ -58,6 +59,7 @@ pub mod xy_graph {
 }
 // Everything else the immediate layer has: widgets, theming, input and
 // output types, accessibility and the test harness.
+pub use area::{Area, Column, Side};
 pub use autoscroll::Autoscroll;
 pub use combobox::Combobox;
 pub use contacts::{Contact, ContactEvent, ContactId, Contacts, Tap};

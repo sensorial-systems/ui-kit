@@ -472,7 +472,8 @@ texture before presenting. `Gallery::frame` builds commands separately from
 the window host from `ui_kit_immediate::components`; `VectorRenderer` composes
 vector drawing with the standard renderer through `CommandRenderer`. Snapshot a
 state with `cargo run -p immediate-gallery -- --snapshot out.png`, adding
-`--click LABEL`, `--drag FROM TO`, `--section NAME`, `--dark` or `--sensorial`.
+`--click LABEL`, `--drag FROM TO`, `--section NAME`, `--size 360x800`, `--dark` or
+`--sensorial`.
 The theme dropdown's "Sensorial" shows every component in Sensorial's look,
 over its living backdrop; `--sensorial` opens the window in it, in its face.
 

@@ -1,6 +1,6 @@
 use super::theme::base;
-use crate::TextOverflow;
 use crate::Ui;
+use crate::{Area, Side, TextOverflow};
 use ui_kit_core::{Color, Rect, Style, TextAlign};
 
 /// Text in a rect: body text by default, or muted, a heading, a caption.
@@ -118,8 +118,38 @@ impl Label {
         ui.text_width(text, &self.style(ui))
     }
 
+    /// How tall `text` is `width` wide: its lines when it wraps, one line
+    /// when it doesn't. The room to give it, so that it never runs down
+    /// over what's under it.
+    pub fn height(&self, ui: &Ui, text: &str, width: f32) -> f32 {
+        let style = self.style(ui);
+        let line = self.size * style.line_height.unwrap_or(LINE_HEIGHT);
+        let lines = match self.overflow {
+            TextOverflow::Wrap => ui.wrap_lines(text, &style, width.max(1.0)).len().max(1),
+            _ => 1,
+        };
+        lines as f32 * line
+    }
+
+    /// Draws `text` off the top of `area`, taking as much of it as the text
+    /// is tall at its width and `gap` under that; `false`, drawing nothing
+    /// and taking nothing, when there isn't that much room.
+    pub fn show_from_top(&self, ui: &mut Ui, area: &mut Area, text: &str, gap: f32) -> bool {
+        let height = self.height(ui, text, area.width());
+        match area.take(Side::Top, height, gap) {
+            Some(place) => {
+                self.show(ui, place.rect(), text);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn show(&self, ui: &mut Ui, rect: Rect, text: &str) {
         let style = self.style(ui);
         ui.with_style(style, |ui| ui.label(rect, text));
     }
 }
+
+/// The renderer's line height, as a multiple of the size.
+const LINE_HEIGHT: f32 = 1.25;

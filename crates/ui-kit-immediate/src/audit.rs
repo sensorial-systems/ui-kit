@@ -11,7 +11,7 @@
 //!   small to read ([`Fault::Small`]), and two texts drawn over each other
 //!   ([`Fault::Collide`]).
 
-use crate::{DrawCommand, Style, TextAlign};
+use crate::{DrawCommand, Style, TextAlign, TextOverflow};
 use ui_kit_core::Rect;
 
 /// How much of `a` and `b` is shared: the rect, when they share more than
@@ -178,6 +178,10 @@ impl Default for TextRule {
     }
 }
 
+/// The renderer's line height, as a multiple of the size, when the style
+/// names none.
+const LINE_HEIGHT: f32 = 1.25;
+
 /// Where a command's text lies: its measured width, aligned in its box, a
 /// line of its size high.
 fn ink(command: &DrawCommand, width: f32) -> Rect {
@@ -192,10 +196,50 @@ fn ink(command: &DrawCommand, width: f32) -> Rect {
     Rect::new(x, r.y + 0.5 * (r.height - h), width, h)
 }
 
+/// `text` broken into lines no wider than `width`, at spaces, as the
+/// renderer breaks text that wraps.
+fn wrap(text: &str, width: f32, measure: &impl Fn(&str) -> f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let candidate = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if line.is_empty() || measure(&candidate) <= width {
+                line = candidate;
+            } else {
+                lines.push(std::mem::replace(&mut line, word.to_string()));
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// Where text that wraps lies: its lines, as wide as the widest, set from
+/// the top of its box down (mid-box when they fit), a line height apart.
+fn wrapped_ink(command: &DrawCommand, lines: usize, width: f32) -> Rect {
+    let (r, style) = (command.rect, &command.style);
+    let line = style.font_size * style.line_height.unwrap_or(LINE_HEIGHT);
+    let h = lines as f32 * line;
+    let x = match style.text_align {
+        TextAlign::Left => r.x + style.text_padding,
+        TextAlign::Right => r.right() - style.text_padding - width,
+        _ => r.x + 0.5 * (r.width - width),
+    };
+    Rect::new(x, r.y + 0.5 * (r.height - h).max(0.0), width, h)
+}
+
 /// The faults in the text of a frame's `commands` (in screen units, their
 /// transforms resolved), `measure` giving a string's width in a style.
-/// Looks at single lines only: a command is text if `is_text` says so of
-/// its kind (ui-kit's own are "label" and "text").
+/// Text that wraps is broken into lines as the renderer breaks it, and
+/// spills when its lines are taller than its box; text that ends in an
+/// ellipsis never spills; text that's clipped spills when it's wider. A
+/// command is text if `is_text` says so of its kind (ui-kit's own are
+/// "label" and "text").
 pub fn texts(commands: &[DrawCommand], rule: TextRule, measure: impl Fn(&str, &Style) -> f32, is_text: impl Fn(&str) -> bool) -> Vec<Fault> {
     let mut faults = Vec::new();
     let mut seen: Vec<(&DrawCommand, Rect)> = Vec::new();
@@ -215,8 +259,22 @@ pub fn texts(commands: &[DrawCommand], rule: TextRule, measure: impl Fn(&str, &S
         if command.style.foreground[3] < rule.min_alpha {
             continue;
         }
-        let width = measure(&command.text, &command.style);
-        let lies = ink(command, width);
+        let style = &command.style;
+        let room = command.rect.width - 2.0 * style.text_padding;
+        let one_line = measure(&command.text, style);
+        // Text that wraps runs down past its box, not across; text that
+        // ends in an ellipsis is cut to its box; text that's clipped is cut
+        // too, and what's cut off is lost.
+        let (lies, over) = match style.overflow {
+            TextOverflow::Wrap if one_line > room || command.text.contains('\n') => {
+                let lines = wrap(&command.text, room, &|s| measure(s, style));
+                let widest = lines.iter().map(|l| measure(l, style)).fold(0.0, f32::max);
+                let lies = wrapped_ink(command, lines.len(), widest.min(room));
+                (lies, lies.height - command.rect.height)
+            }
+            TextOverflow::Ellipsis => (ink(command, one_line.min(room)), 0.0),
+            _ => (ink(command, one_line), one_line - room),
+        };
         // What of it is drawn at all.
         let shown = match command.clip {
             Some(clip) => match shared(lies, clip, 0.0) {
@@ -225,9 +283,8 @@ pub fn texts(commands: &[DrawCommand], rule: TextRule, measure: impl Fn(&str, &S
             },
             None => lies,
         };
-        let room = command.rect.width - 2.0 * command.style.text_padding;
-        let cut = lies.width - shown.width;
-        let by = (width - room).max(cut);
+        let cut = (lies.width - shown.width).max(lies.height - shown.height);
+        let by = over.max(cut);
         if by > rule.spill {
             faults.push(Fault::Spills { text: text.into(), by, at: lies });
         }
@@ -338,11 +395,43 @@ mod tests {
         assert_eq!(faults(&[a, b]), []);
     }
 
+    fn overflowing(mut command: DrawCommand, overflow: TextOverflow) -> DrawCommand {
+        command.style.overflow = overflow;
+        command
+    }
+
     #[test]
-    fn text_wider_than_its_box_spills() {
+    fn clipped_text_wider_than_its_box_spills() {
         // 22 letters at 7 each: 154 in a box of 100.
-        let found = faults(&[label("HARLEY DAVIDSON SHOVEL", Rect::new(0.0, 0.0, 100.0, 20.0), 14.0)]);
+        let text = label("HARLEY DAVIDSON SHOVEL", Rect::new(0.0, 0.0, 100.0, 20.0), 14.0);
+        let found = faults(&[overflowing(text, TextOverflow::Clip)]);
         assert!(matches!(found[..], [Fault::Spills { by, .. }] if (by - 54.0).abs() < 0.01), "{found:?}");
+    }
+
+    #[test]
+    fn wrapped_text_taller_than_its_box_spills_down() {
+        // Three lines of 14 at 1.25: 52.5 in a box of 20.
+        let text = label("HARLEY DAVIDSON SHOVEL", Rect::new(0.0, 0.0, 100.0, 20.0), 14.0);
+        let found = faults(&[overflowing(text.clone(), TextOverflow::Wrap)]);
+        assert!(matches!(found[..], [Fault::Spills { by, .. }] if (by - 32.5).abs() < 0.01), "{found:?}");
+        // Given room for its lines, it's clear.
+        let mut roomy = overflowing(text, TextOverflow::Wrap);
+        roomy.rect.height = 53.0;
+        assert_eq!(faults(&[roomy]), []);
+    }
+
+    #[test]
+    fn wrapped_text_running_down_into_text_below_collides() {
+        let text = label("HARLEY DAVIDSON SHOVEL", Rect::new(0.0, 0.0, 100.0, 20.0), 14.0);
+        let below = label("TOURING", Rect::new(0.0, 24.0, 100.0, 20.0), 14.0);
+        let found = faults(&[overflowing(text, TextOverflow::Wrap), below]);
+        assert!(found.iter().any(|f| matches!(f, Fault::Collide { b, .. } if b == "TOURING")), "{found:?}");
+    }
+
+    #[test]
+    fn text_ending_in_an_ellipsis_never_spills() {
+        let text = label("HARLEY DAVIDSON SHOVEL", Rect::new(0.0, 0.0, 100.0, 20.0), 14.0);
+        assert_eq!(faults(&[overflowing(text, TextOverflow::Ellipsis)]), []);
     }
 
     #[test]

@@ -26,10 +26,18 @@ use ui_kit_immediate::components::{
 use ui_kit_immediate::icon::Icon;
 use ui_kit_immediate::vector::line;
 use ui_kit_immediate::{
-    DrawCommand, Flex, Grid, HorizontalAlignment, Input, Insets, Size, Stack, Strip, Ui,
+    Area, Axis, DrawCommand, Flex, Grid, HorizontalAlignment, Input, Insets, Side, Size, Stack, Strip, Ui,
     VerticalAlignment,
 };
 use ui_kit_sensorial::{Atmosphere, SharedAtmosphere};
+
+/// A muted paragraph down the page, given as much room as it wraps to at
+/// the page's width, so it never runs down over what's under it.
+fn paragraph(ui: &mut Ui, page: &mut Stack, text: &str) {
+    let label = Label::muted();
+    let rect = page.row(label.height(ui, text, page.width()));
+    label.show(ui, rect, text);
+}
 
 /// Space before each section's title, on top of the page's gap.
 const SECTION_SPACE: f32 = 24.0;
@@ -694,7 +702,7 @@ impl Gallery {
 
     fn browser(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "Browser Containers");
-        Label::muted().show(ui, page.row(22.0), "Presentation-only browser chrome and controlled tabs. The caller supplies addresses, panels, state, and behavior.");
+        paragraph(ui, page, "Presentation-only browser chrome and controlled tabs. The caller supplies addresses, panels, state, and behavior.");
         let card = page.row(430.0);
         self.card(ui, card);
         let (heading, browser) = card
@@ -1182,11 +1190,13 @@ impl Gallery {
             },
         ];
         let columns = if page.width() >= 750.0 { 3 } else { 2 };
-        let grid =
-            |area: Rect| Grid::columns(area, columns, 20.0).with_cell_height(MetricCard::HEIGHT);
+        // Each row as tall as its tallest card is at the cells' width.
+        let cell = (inner.width - 20.0 * (columns - 1) as f32) / columns as f32;
+        let tallest = cards.iter().map(|c| c.height(ui, cell)).fold(0.0, f32::max);
+        let grid = |area: Rect| Grid::columns(area, columns, 20.0).with_cell_height(tallest);
         let tiles = grid(rows.row(grid(inner).height(cards.len())));
         for (i, metric) in cards.iter().enumerate() {
-            metric.show(ui, tiles.cell(i), self.glass);
+            metric.show(ui, Area::root(tiles.cell(i)), self.glass);
         }
         rows.space(30.0);
         let progress = group(ui, &mut rows, "Progress Bars", 72.0)
@@ -1304,7 +1314,7 @@ impl Gallery {
 
     fn planning(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "7. Planning Components");
-        Label::muted().show(ui, page.row(34.0), "Reusable workflow and scheduling views. Drag pipeline cards between columns; use Shift-click for multi-selection.");
+        paragraph(ui, page, "Reusable workflow and scheduling views. Drag pipeline cards between columns; use Shift-click for multi-selection.");
         let columns = [
             PipelineColumn::new("backlog", "Backlog"),
             PipelineColumn::new("planned", "Planned"),
@@ -1517,9 +1527,7 @@ impl Gallery {
 
     fn bills(&mut self, ui: &mut Ui, page: &mut Stack) {
         self.section(ui, page, "8. Bill Component");
-        Label::muted().show(ui, page.row(36.0), "Streamlined, display-only bill component displaying item breakdown, quantity, unit cost, and aligned total sum.");
-        let card = page.row(550.0);
-        self.card(ui, card);
+        paragraph(ui, page, "Streamlined, display-only bill component displaying item breakdown, quantity, unit cost, and aligned total sum.");
         let active = [
             BillItem::new(
                 "Cloud Server Cluster (Monthly - 8 Nodes)",
@@ -1568,23 +1576,41 @@ impl Gallery {
                 note: "Approximately 0.342976 USDC",
             },
         ];
-        // Two invoices side by side, each at most 380 wide.
-        let halves = card
-            .inset_by(Insets::new(20.0, 20.0, 20.0, 30.0))
-            .columns(2, 0.0);
-        for (bill, half) in bills.iter().zip(halves) {
-            let area = half
-                .inset_by(Insets::new(0.0, 0.0, 12.0, 0.0))
-                .split_left(380.0, 0.0)
-                .0;
-            bill.show(ui, area);
+        // Two invoices side by side where there's room for two, one over the
+        // other where there isn't, each at most 380 wide and as tall as its
+        // lines wrap to.
+        let insets = Insets::new(20.0, 20.0, 20.0, 30.0);
+        let inner = page.width() - insets.horizontal();
+        let columns = if inner >= 600.0 { 2 } else { 1 };
+        let width = (inner / columns as f32 - 12.0).min(380.0);
+        let rows: Vec<f32> = bills
+            .chunks(columns)
+            .map(|row| row.iter().map(|b| b.height(ui, width)).fold(0.0, f32::max))
+            .collect();
+        let gaps = 20.0 * rows.len().saturating_sub(1) as f32;
+        let card = page.row(rows.iter().sum::<f32>() + gaps + insets.vertical());
+        self.card(ui, card);
+        let mut inside = Area::root(card).inset(insets);
+        for (row, height) in bills.chunks(columns).zip(rows) {
+            let Some(band) = inside.take(Side::Top, height, 20.0) else {
+                break;
+            };
+            for (bill, half) in row.iter().zip(band.even(Axis::Horizontal, columns, 0.0)) {
+                let at = half.place_at_most(
+                    width,
+                    height,
+                    HorizontalAlignment::Left,
+                    VerticalAlignment::Top,
+                );
+                bill.show(ui, at);
+            }
         }
     }
 
     fn graphs(&mut self, ui: &mut Ui, page: &mut Stack) {
         let time = self.time;
         self.section(ui, page, "9. Graph Components");
-        Label::muted().show(ui, page.row(44.0), "Interactive graph visualization components utilizing custom CSS grids, animated SVGs, and level-based auto-layout. Click nodes to select/focus.");
+        paragraph(ui, page, "Interactive graph visualization components utilizing custom CSS grids, animated SVGs, and level-based auto-layout. Click nodes to select/focus.");
 
         let muted = ui.theme.palette.muted;
         let card = page.row(410.0);
