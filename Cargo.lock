@@ -3005,7 +3005,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.18",
- "windows 0.61.3",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -7543,6 +7543,19 @@ dependencies = [
  "web-time",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "ui-kit-aqua"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "png 0.18.1",
+ "pollster",
+ "ui-kit-core",
+ "ui-kit-immediate",
+ "ui-kit-wgpu",
+ "wgpu",
 ]
 
 [[package]]

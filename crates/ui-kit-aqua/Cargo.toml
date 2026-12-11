@@ -1,0 +1,21 @@
+[package]
+name = "ui-kit-aqua"
+version = "0.1.0"
+edition = "2021"
+description = "A mid-2000s Aqua / Frutiger Aero look for UI Kit: gel buttons, glass panes, bubbles, glints and glossy gauges, drawn as vector meshes"
+
+[dependencies]
+ui-kit-core = { path = "../ui-kit-core" }
+ui-kit-immediate = { path = "../ui-kit-immediate" }
+
+[dev-dependencies]
+# The gallery renders itself headlessly to a PNG.
+ui-kit-wgpu = { path = "../ui-kit-wgpu" }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+pollster = "0.4"
+anyhow = "1"
+png = "0.18"
+
+[[example]]
+name = "aqua-gallery"
+path = "examples/aqua-gallery.rs"
