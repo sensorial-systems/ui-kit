@@ -70,6 +70,8 @@ pub struct Area {
 struct Frame {
     page: Rect,
     floats: RefCell<Vec<Rect>>,
+    /// What [`Area::carve`] had to cut back, asked for and given.
+    cut_back: RefCell<Vec<(Rect, Rect)>>,
 }
 
 impl std::fmt::Debug for Area {
@@ -104,6 +106,7 @@ impl Area {
             frame: Rc::new(Frame {
                 page: rect,
                 floats: RefCell::new(Vec::new()),
+                cut_back: RefCell::new(Vec::new()),
             }),
         }
     }
@@ -250,6 +253,65 @@ impl Area {
             .into_iter()
             .map(|rect| self.piece(rect))
             .collect()
+    }
+
+    /// Pieces at `rects`, worked out by the caller -- a game's controls,
+    /// placed for the screen's shape and sliding in and out -- given as
+    /// room only as far as they keep inside this one and off each other:
+    /// each is kept inside it, then cut back off the pieces before it, to
+    /// the most of it that's clear of them. So they're apart however the
+    /// rects were worked out; where one had to be cut back, the frame
+    /// keeps it ([`Area::cut_backs`]) for a test to find. A piece with
+    /// nothing left is empty, and draws nothing.
+    pub fn carve<const N: usize>(self, rects: [Rect; N]) -> [Area; N] {
+        let mut given: Vec<Rect> = Vec::with_capacity(N);
+        for asked in rects {
+            let asked = within(asked.normalized(), self.rect);
+            let mut room = asked;
+            // Each cut makes it smaller, so there are at most as many as
+            // there are pieces before it.
+            for _ in 0..=given.len() {
+                let Some(other) = given.iter().copied().find(|o| cross(room, *o)) else {
+                    break;
+                };
+                room = clear_part(room, other);
+            }
+            if room != asked {
+                self.frame.cut_back.borrow_mut().push((asked, room));
+            }
+            given.push(room);
+        }
+        let mut pieces = given.into_iter();
+        std::array::from_fn(|_| {
+            let rect = pieces.next().unwrap_or_default();
+            Area {
+                rect,
+                view: self.view,
+                layer: self.layer,
+                frame: self.frame.clone(),
+            }
+        })
+    }
+
+    /// What [`Area::carve`] has had to cut back so far this frame: where
+    /// each piece was asked for, and what it was given. None, where what
+    /// was asked for kept apart.
+    pub fn cut_backs(&self) -> Vec<(Rect, Rect)> {
+        self.frame.cut_back.borrow().clone()
+    }
+
+    /// The same room on `layer`, over the page: a dialog, a sheet or a menu
+    /// that covers the screen (or the part of it this area is) and takes
+    /// the pointer from what's under it. Covering is what it's for, so it
+    /// may only be on a dialog's layer or higher ([`Layer::MODAL`]): it is
+    /// put there if asked for lower.
+    pub fn cover(&self, layer: Layer) -> Area {
+        Area {
+            rect: self.rect,
+            view: self.view,
+            layer: Some(layer.max(Layer::MODAL)),
+            frame: self.frame.clone(),
+        }
     }
 
     /// With `insets` left empty round it.
@@ -499,6 +561,22 @@ fn place_float(
         }
     }
     best.unwrap_or_default()
+}
+
+/// The most of `room` clear of `other`: of what's left of it beside
+/// `other` on each side, the largest.
+fn clear_part(room: Rect, other: Rect) -> Rect {
+    let parts = [
+        Rect::new(room.x, room.y, (other.x - room.x).max(0.0), room.height),
+        Rect::new(other.right(), room.y, (room.right() - other.right()).max(0.0), room.height),
+        Rect::new(room.x, room.y, room.width, (other.y - room.y).max(0.0)),
+        Rect::new(room.x, other.bottom(), room.width, (room.bottom() - other.bottom()).max(0.0)),
+    ];
+    parts
+        .into_iter()
+        .map(|part| within(part, room))
+        .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
+        .unwrap_or_default()
 }
 
 /// Whether `a` and `b` share more than an edge.
@@ -931,5 +1009,51 @@ mod tests {
         let commands = ui.end().to_vec();
         let menu = commands.iter().find(|c| c.layer == Layer::OVERLAY).unwrap();
         assert_eq!(menu.clip.unwrap().height, 100.0);
+    }
+
+    #[test]
+    fn carved_pieces_are_apart_and_inside_however_they_were_asked_for() {
+        let whole = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let page = Area::root(whole);
+        let [a, b, c, gone] = page.carve([
+            Rect::new(-50.0, 10.0, 150.0, 280.0),
+            Rect::new(80.0, 10.0, 100.0, 100.0),
+            Rect::new(300.0, 200.0, 200.0, 200.0),
+            Rect::new(0.0, 20.0, 50.0, 50.0),
+        ]);
+        let rooms = [a.rect(), b.rect(), c.rect(), gone.rect()];
+        for (i, r) in rooms.iter().enumerate() {
+            assert!(inside(*r, whole), "{r:?}");
+            for o in &rooms[i + 1..] {
+                assert!(apart(*r, *o), "{r:?} and {o:?}");
+            }
+        }
+        // Kept inside the page: not a cut back. Over the first: cut back
+        // to what's beside it.
+        assert_eq!(a.rect(), Rect::new(0.0, 10.0, 100.0, 280.0));
+        assert_eq!(b.rect(), Rect::new(100.0, 10.0, 80.0, 100.0));
+        assert_eq!(gone.rect().width * gone.rect().height, 0.0);
+        let cut = a.cut_backs();
+        assert_eq!(cut.len(), 2, "{cut:?}");
+    }
+
+    #[test]
+    fn pieces_that_keep_apart_are_given_what_they_asked_for() {
+        let page = Area::root(Rect::new(0.0, 0.0, 400.0, 300.0));
+        let asked = [Rect::new(0.0, 0.0, 100.0, 300.0), Rect::new(100.0, 0.0, 300.0, 40.0)];
+        let [a, b] = page.carve(asked);
+        assert_eq!([a.rect(), b.rect()], asked);
+        assert!(a.cut_backs().is_empty());
+    }
+
+    #[test]
+    fn a_cover_is_over_the_page_on_a_dialog_layer_at_least() {
+        let mut ui = Ui::default();
+        let page = page(&mut ui, Rect::new(0.0, 0.0, 300.0, 200.0));
+        let sheet = page.cover(Layer::BASE);
+        page.show(&mut ui, |ui, rect| ui.panel(rect));
+        sheet.show(&mut ui, |ui, rect| ui.panel(rect));
+        let commands = ui.end().to_vec();
+        assert_eq!(commands.last().unwrap().layer, Layer::MODAL);
     }
 }
