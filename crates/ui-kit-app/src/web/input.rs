@@ -83,6 +83,14 @@ impl DomInput {
             ("spellcheck", "false"),
             ("aria-hidden", "true"),
             ("tabindex", "-1"),
+            // No on-screen keyboard until something is typed into: a focused
+            // field raises one on a phone's next tap (or on going full
+            // screen) otherwise. A hardware keyboard still types.
+            ("inputmode", "none"),
+            // And read-only: Android raises its keyboard for a focused field
+            // whatever its input mode says, but never for a read-only one.
+            // Keys still arrive; only typed text needs it writable.
+            ("readonly", ""),
         ] {
             textarea.set_attribute(name, value)?;
         }
@@ -455,6 +463,15 @@ impl DomInput {
             if state.wants_keyboard && !output.wants_keyboard && state.touch {
                 // Put the on-screen keyboard away once nothing is typed into.
                 let _ = self.textarea.blur();
+            }
+            if state.wants_keyboard != output.wants_keyboard {
+                let mode = if output.wants_keyboard { "text" } else { "none" };
+                let _ = self.textarea.set_attribute("inputmode", mode);
+                if output.wants_keyboard {
+                    let _ = self.textarea.remove_attribute("readonly");
+                } else {
+                    let _ = self.textarea.set_attribute("readonly", "");
+                }
             }
             state.wants_keyboard = output.wants_keyboard;
         }
