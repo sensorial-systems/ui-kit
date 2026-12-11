@@ -343,7 +343,8 @@ impl Area {
             reach: 0.0,
             rect: self.rect,
             view: self.view,
-            layer: Some(layer.max(Layer::MODAL)),
+            // Never under what it covers: a sheet over a sheet is over it.
+            layer: Some(layer.max(Layer::MODAL).max(self.layer.unwrap_or(Layer::BASE))),
             frame: self.frame.clone(),
         }
     }
@@ -1105,6 +1106,18 @@ mod tests {
         let [a, b] = page.carve(asked);
         assert_eq!([a.rect(), b.rect()], asked);
         assert!(a.cut_backs().is_empty());
+    }
+
+    #[test]
+    fn a_cover_of_a_cover_is_never_under_it() {
+        let mut ui = Ui::default();
+        let page = page(&mut ui, Rect::new(0.0, 0.0, 300.0, 200.0));
+        let sheet = page.cover(Layer(Layer::MODAL.0 + 20));
+        let veil = sheet.cover(Layer::MODAL);
+        sheet.show(&mut ui, |ui, r| ui.panel(r));
+        veil.show(&mut ui, |ui, r| ui.panel(r));
+        let commands = ui.end().to_vec();
+        assert!(commands[1].layer >= commands[0].layer, "{:?} under {:?}", commands[1].layer, commands[0].layer);
     }
 
     #[test]
