@@ -606,7 +606,10 @@ impl AreaChart {
         }
         let (min, max) = self.bounds(values);
         let span = (max - min).max(f32::EPSILON);
-        let y_of = |v: f32| rect.bottom() - ((v - min) / span).clamp(0.0, 1.0) * rect.height;
+        // The line and the dot at its end are kept the dot's reach inside
+        // the chart's edges, so the dot is never cut at them.
+        let reach = (self.line_width + 1.5).min(0.25 * rect.width.min(rect.height));
+        let y_of = |v: f32| rect.bottom() - reach - ((v - min) / span).clamp(0.0, 1.0) * (rect.height - 2.0 * reach);
         if let Some((value, color)) = self.reference.filter(|(v, _)| (min..=max).contains(v)) {
             let y = y_of(value);
             polyline(ui, &[Point::new(rect.x, y), Point::new(rect.right(), y)], 1.0, color);
@@ -617,10 +620,10 @@ impl AreaChart {
         let last = (values.len() - 1) as f32;
         // In a window, the values keep its pace from the right edge.
         let width = match self.window {
-            Some(window) => rect.width * (last / (window - 1) as f32).min(1.0),
-            None => rect.width,
+            Some(window) => (rect.width - reach) * (last / (window - 1) as f32).min(1.0),
+            None => rect.width - reach,
         };
-        let left = rect.right() - width;
+        let left = rect.right() - reach - width;
         let points: Vec<Point> = values
             .iter()
             .enumerate()
@@ -639,7 +642,7 @@ impl AreaChart {
         fill_triangles(ui, &area, super::theme::with_alpha(color, 0.18));
         polyline(ui, &points, self.line_width, color);
         if let Some(end) = points.last() {
-            crate::vector::circle(ui, *end, self.line_width + 1.5, color);
+            crate::vector::circle(ui, *end, reach, color);
         }
     }
 }
@@ -1017,9 +1020,13 @@ mod tests {
             .guides(0)
             .window(11)
             .show(&mut ui, Area::root(rect), &[1.0, 2.0]);
-        // Two values of a window of eleven: the last tenth of the width.
+        // Two values of a window of eleven: the last tenth of the width the
+        // line has, which ends the end dot's reach in from the edge.
+        let reach = AreaChart::new().line_width + 1.5;
         let left = ui.commands.iter().map(|c| c.rect.x).fold(f32::INFINITY, f32::min);
-        assert!((left - 90.0).abs() < 1.0, "{left}");
+        let expected = 100.0 - reach - 0.1 * (100.0 - reach);
+        assert!((left - expected).abs() < 1.0, "{left}, not {expected}");
+        assert!(ui.commands.iter().all(|c| c.rect.right() <= 100.0 + 0.01), "past the edge");
         let _ = ui.end();
     }
 }
