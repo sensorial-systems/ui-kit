@@ -63,6 +63,11 @@ pub struct Area {
     layer: Option<Layer>,
     /// The frame it was cut from: its page, and the floats placed so far.
     frame: Rc<Frame>,
+    /// How far past its edge what is drawn in it may be seen: the light it
+    /// gives off and the shade it casts, never what it shows
+    /// ([`Area::reaching`]). Pieces cut from it reach no further than
+    /// their own edges unless given their own.
+    reach: f32,
 }
 
 /// What every area of one frame shares.
@@ -108,12 +113,14 @@ impl Area {
                 floats: RefCell::new(Vec::new()),
                 cut_back: RefCell::new(Vec::new()),
             }),
+            reach: 0.0,
         }
     }
 
     /// A piece of this one at `rect`, kept inside it.
     fn piece(&self, rect: Rect) -> Area {
         Area {
+            reach: 0.0,
             rect: within(rect, self.rect),
             view: self.view,
             layer: self.layer,
@@ -151,7 +158,14 @@ impl Area {
     }
 
     fn draw<R>(&self, ui: &mut Ui, body: impl FnOnce(&mut Ui, Rect) -> R) -> R {
-        let (rect, clip) = (self.rect, self.visible());
+        let (rect, mut clip) = (self.rect, self.visible());
+        if self.reach > 0.0 {
+            // Its light and shade fall past its edge, but never off the
+            // page, nor out of the view it is scrolled in.
+            let r = self.reach;
+            let reached = Rect::new(clip.x - r, clip.y - r, clip.width + 2.0 * r, clip.height + 2.0 * r);
+            clip = reached.intersect(self.view.unwrap_or(self.frame.page));
+        }
         match self.layer {
             // A float is over everything, whatever clips where it was asked
             // for: only its own room cuts it.
@@ -165,6 +179,17 @@ impl Area {
     /// Where it is, to read: what's drawn in it goes here.
     pub fn rect(&self) -> Rect {
         self.rect
+    }
+
+    /// The same room, but what is drawn in it may be seen `reach` past its
+    /// edge (never off the page): for what lights up or shades what is round
+    /// it -- a lit control's glow, a panel's drop shadow -- where its room is
+    /// set by a layout and its light falls on the gap and the neighbours, as
+    /// light does. Its room, and what is cut from it, are unchanged: what it
+    /// shows is still kept to it (the audit finds what is not).
+    pub fn reaching(mut self, reach: f32) -> Area {
+        self.reach = reach.max(0.0);
+        self
     }
 
     pub fn width(&self) -> f32 {
@@ -292,6 +317,7 @@ impl Area {
         std::array::from_fn(|_| {
             let rect = pieces.next().unwrap_or_default();
             Area {
+                reach: 0.0,
                 rect,
                 view: self.view,
                 layer: self.layer,
@@ -314,6 +340,7 @@ impl Area {
     /// put there if asked for lower.
     pub fn cover(&self, layer: Layer) -> Area {
         Area {
+            reach: 0.0,
             rect: self.rect,
             view: self.view,
             layer: Some(layer.max(Layer::MODAL)),
@@ -393,6 +420,7 @@ impl Area {
             Axis::Vertical => Rect::new(view.x, view.y - offset, view.width, length),
         };
         Area {
+            reach: 0.0,
             rect,
             view: Some(self.visible()),
             layer: self.layer,
@@ -441,6 +469,7 @@ impl Area {
         );
         floats.push(rect);
         Area {
+            reach: 0.0,
             rect,
             view: None,
             layer: Some(layer),
@@ -987,6 +1016,22 @@ mod tests {
         let first = commands[0].clip.unwrap();
         assert!(first.right() <= 80.0 + 0.01, "{first:?}");
         assert!(apart(first, right_room));
+    }
+
+    #[test]
+    fn a_reaching_area_lets_its_light_out_but_keeps_its_room() {
+        let mut ui = Ui::default();
+        let page = page(&mut ui, Rect::new(0.0, 0.0, 300.0, 200.0));
+        let [lamp, other] = page.carve([Rect::new(10.0, 10.0, 100.0, 50.0), Rect::new(130.0, 10.0, 100.0, 50.0)]);
+        let lamp = lamp.reaching(16.0);
+        assert_eq!(lamp.rect(), Rect::new(10.0, 10.0, 100.0, 50.0));
+        lamp.show(&mut ui, |ui, r| ui.panel(Rect::new(r.x - 30.0, r.y - 30.0, r.width + 60.0, r.height + 60.0)));
+        other.show(&mut ui, |ui, r| ui.panel(r));
+        let commands = ui.end().to_vec();
+        let clips: Vec<Rect> = commands.iter().filter_map(|c| c.clip).collect();
+        // Seen 16 past its edge, but not off the page (its top and left).
+        assert_eq!(clips[0], Rect::new(0.0, 0.0, 126.0, 76.0));
+        assert_eq!(clips[1], Rect::new(130.0, 10.0, 100.0, 50.0));
     }
 
     #[test]
