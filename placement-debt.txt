@@ -1,0 +1,42 @@
+# Public functions each file still has that take a Rect: components
+# placed where they're told rather than by the Area they're given.
+# Only ever lowered: see crates/ui-kit-immediate/tests/layout_debt.rs.
+1 crates/ui-kit-aqua/src/backdrop.rs
+3 crates/ui-kit-aqua/src/bubbles.rs
+7 crates/ui-kit-aqua/src/gauges.rs
+6 crates/ui-kit-aqua/src/gel.rs
+2 crates/ui-kit-aqua/src/glass.rs
+2 crates/ui-kit-aqua/src/text.rs
+1 crates/ui-kit-code-editor/src/editor.rs
+1 crates/ui-kit-immediate/src/autoscroll.rs
+2 crates/ui-kit-immediate/src/components/button.rs
+3 crates/ui-kit-immediate/src/components/card.rs
+9 crates/ui-kit-immediate/src/components/charts.rs
+2 crates/ui-kit-immediate/src/components/color_picker.rs
+6 crates/ui-kit-immediate/src/components/containers.rs
+1 crates/ui-kit-immediate/src/components/curve_editor.rs
+10 crates/ui-kit-immediate/src/components/dashboard.rs
+2 crates/ui-kit-immediate/src/components/date_time_picker.rs
+1 crates/ui-kit-immediate/src/components/editable_text.rs
+5 crates/ui-kit-immediate/src/components/feedback.rs
+1 crates/ui-kit-immediate/src/components/form_flow.rs
+6 crates/ui-kit-immediate/src/components/graph.rs
+8 crates/ui-kit-immediate/src/components/input.rs
+4 crates/ui-kit-immediate/src/components/instruments.rs
+1 crates/ui-kit-immediate/src/components/job_list.rs
+2 crates/ui-kit-immediate/src/components/label.rs
+2 crates/ui-kit-immediate/src/components/menu.rs
+1 crates/ui-kit-immediate/src/components/morph_reel.rs
+1 crates/ui-kit-immediate/src/components/navigation.rs
+3 crates/ui-kit-immediate/src/components/popup.rs
+3 crates/ui-kit-immediate/src/components/segmented_bar.rs
+3 crates/ui-kit-immediate/src/components/side_scroll.rs
+1 crates/ui-kit-immediate/src/components/table.rs
+1 crates/ui-kit-immediate/src/components/timeline.rs
+1 crates/ui-kit-immediate/src/lib.rs
+1 crates/ui-kit-immediate/src/scroller.rs
+1 crates/ui-kit-sensorial/src/atmosphere.rs
+4 crates/ui-kit-sensorial/src/controls.rs
+1 crates/ui-kit-sensorial/src/glass.rs
+2 crates/ui-kit-sensorial/src/typography.rs
+5 crates/ui-kit-window/src/chrome.rs

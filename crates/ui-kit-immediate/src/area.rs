@@ -1,9 +1,15 @@
 //! Room on screen that belongs to one thing.
 //!
-//! An [`Area`] can't be made from numbers, copied or cloned. A window's host
-//! makes the one it draws in ([`Area::root`]); every other is cut from one.
-//! So no two things are given the same room, and nothing is given room
-//! outside what its parent had.
+//! An [`Area`] can't be made from numbers, copied or cloned. A frame starts
+//! with one, the page ([`Area::begin`], which begins the [`Ui`]'s frame);
+//! every other is cut from it. So no two things are given the same room, and
+//! nothing is given room outside what its parent had.
+//!
+//! What's drawn in an area stays in it: [`Area::show`] (and
+//! [`Area::canvas`]) clip what the body draws to the area, so a component
+//! that draws past its room is cut there rather than drawn over its
+//! neighbour. A component placed by an area is cut from it, never handed a
+//! rect made by hand; that's what keeps two of them apart.
 //!
 //! Cutting asks for room and may be refused: [`Area::take`] and
 //! [`Area::split`] give `None` when what's asked for doesn't fit. What
@@ -13,10 +19,15 @@
 //!
 //! Floating things -- menus, popups, tooltips -- are the one place one thing
 //! is drawn over another, and only on a layer above the page:
-//! [`Area::float`] places one beside its anchor, inside the screen, and
-//! never over the anchor.
+//! [`Area::float`] places one beside its anchor, inside the page, never
+//! over the anchor and never over another float of the same frame, and
+//! what's shown in it is drawn on [`Layer::OVERLAY`].
 
-use crate::{Axis, Flex, HorizontalAlignment, Insets, Placement, Size, Ui, VerticalAlignment};
+use crate::{
+    Axis, Flex, HorizontalAlignment, Input, Insets, Layer, Placement, Size, Ui, VerticalAlignment,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
 use ui_kit_core::Rect;
 
 /// How much rounding may cost a cut before it's refused: given exactly
@@ -42,18 +53,102 @@ impl Side {
 }
 
 /// Room on screen that belongs to one thing. See the [module](self).
-#[derive(Debug, PartialEq)]
 #[must_use = "an area is room given to something; drop it and the room is left empty"]
 pub struct Area {
     rect: Rect,
+    /// What of it can be seen: the view a scrolled area is shown through.
+    /// Cut pieces keep their parent's.
+    view: Option<Rect>,
+    /// The layer a float is drawn on; `None` for the page's.
+    layer: Option<Layer>,
+    /// The frame it was cut from: its page, and the floats placed so far.
+    frame: Rc<Frame>,
+}
+
+/// What every area of one frame shares.
+#[derive(Debug)]
+struct Frame {
+    page: Rect,
+    floats: RefCell<Vec<Rect>>,
+}
+
+impl std::fmt::Debug for Area {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Area")
+            .field("rect", &self.rect)
+            .field("view", &self.view)
+            .field("layer", &self.layer)
+            .finish()
+    }
 }
 
 impl Area {
-    /// The room a window (or a layer of it) draws in: made once, by the
-    /// host, for the whole of it. Everything else is cut from this.
-    pub fn root(rect: Rect) -> Self {
+    /// Begins `ui`'s frame with `input`, and gives the page: the whole of
+    /// `input.viewport` (none, without one), for everything the frame draws
+    /// to be cut from. The one way to have an area that isn't cut from
+    /// another.
+    pub fn begin(ui: &mut Ui, input: Input) -> Area {
+        let page = input.viewport.unwrap_or_default();
+        ui.begin(input);
+        Area::root(page)
+    }
+
+    /// A page of its own, `rect`: for this crate's tests and for
+    /// [`Area::begin`].
+    pub(crate) fn root(rect: Rect) -> Self {
+        let rect = rect.normalized();
         Self {
-            rect: rect.normalized(),
+            rect,
+            view: None,
+            layer: None,
+            frame: Rc::new(Frame {
+                page: rect,
+                floats: RefCell::new(Vec::new()),
+            }),
+        }
+    }
+
+    /// A piece of this one at `rect`, kept inside it.
+    fn piece(&self, rect: Rect) -> Area {
+        Area {
+            rect: within(rect, self.rect),
+            view: self.view,
+            layer: self.layer,
+            frame: self.frame.clone(),
+        }
+    }
+
+    /// What of it can be seen: all of it, unless it's scrolled content
+    /// shown through a smaller view.
+    pub fn visible(&self) -> Rect {
+        self.view
+            .map_or(self.rect, |view| self.rect.intersect(view))
+    }
+
+    /// Draws `body` in it, held inside it: whatever `body` draws past the
+    /// area is cut at its edge. `body` is given where the area is. A float
+    /// draws on its layer, over the page.
+    pub fn show<R>(self, ui: &mut Ui, body: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+        self.draw(ui, body)
+    }
+
+    /// Draws `body` held inside it, as [`Area::show`] does, and keeps it: a
+    /// canvas -- a chart, a curve, a graph -- whose own marks may cross one
+    /// another but never leave it, or a backdrop under the pieces cut from
+    /// it after.
+    pub fn canvas<R>(&self, ui: &mut Ui, body: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+        self.draw(ui, body)
+    }
+
+    fn draw<R>(&self, ui: &mut Ui, body: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+        let (rect, clip) = (self.rect, self.visible());
+        match self.layer {
+            // A float is over everything, whatever clips where it was asked
+            // for: only its own room cuts it.
+            Some(layer) => ui.with_layer(layer, |ui| {
+                ui.unclipped(|ui| ui.with_clip(clip, |ui| body(ui, rect)))
+            }),
+            None => ui.with_clip(clip, |ui| body(ui, rect)),
         }
     }
 
@@ -102,8 +197,9 @@ impl Area {
                 (taken, rest)
             }
         };
+        let taken = self.piece(taken);
         self.rect = rest;
-        Area { rect: taken }
+        taken
     }
 
     /// Leaves `amount` empty at `side`.
@@ -125,7 +221,7 @@ impl Area {
         Some(
             flex.place(self.rect, sizes)
                 .into_iter()
-                .map(|rect| Area { rect })
+                .map(|rect| self.piece(rect))
                 .collect(),
         )
     }
@@ -152,16 +248,13 @@ impl Area {
         };
         flex.place(self.rect, &sizes)
             .into_iter()
-            .map(|rect| Area { rect }.within(self.rect))
+            .map(|rect| self.piece(rect))
             .collect()
     }
 
     /// With `insets` left empty round it.
     pub fn inset(self, insets: Insets) -> Area {
-        Area {
-            rect: self.rect.inset_by(insets),
-        }
-        .within(self.rect)
+        self.piece(self.rect.inset_by(insets))
     }
 
     /// With `amount` left empty all round it.
@@ -193,9 +286,7 @@ impl Area {
         horizontal: HorizontalAlignment,
         vertical: VerticalAlignment,
     ) -> Area {
-        Area {
-            rect: self.rect.align(width, height, horizontal, vertical),
-        }
+        self.piece(self.rect.align(width, height, horizontal, vertical))
     }
 
     /// A piece `width` by `height` in the middle; `None` when it's larger.
@@ -219,18 +310,11 @@ impl Area {
         )
     }
 
-    /// Draws `body` held inside it: a canvas -- a chart, a curve, a graph --
-    /// whose own marks may cross one another but never leave it.
-    pub fn canvas<R>(&self, ui: &mut Ui, body: impl FnOnce(&mut Ui, Rect) -> R) -> R {
-        let rect = self.rect;
-        ui.with_clip(rect, |ui| body(ui, rect))
-    }
-
     /// What a view holds when it scrolls along `axis`: `length` long that
     /// way (never shorter than the view) and as wide as the view across,
     /// starting `offset` before the view does -- `offset` kept between 0 and
-    /// how far there is to scroll. Only what lies in the view is seen: draw
-    /// the content under the view's [`Area::canvas`].
+    /// how far there is to scroll. Only what lies in the view is seen: the
+    /// content, and everything cut from it, is shown through the view.
     pub fn scrolled(&self, axis: Axis, length: f32, offset: f32) -> Area {
         let view = self.rect;
         let length = length.max(self.length(axis));
@@ -239,54 +323,72 @@ impl Area {
             Axis::Horizontal => Rect::new(view.x - offset, view.y, length, view.height),
             Axis::Vertical => Rect::new(view.x, view.y - offset, view.width, length),
         };
-        Area { rect }
+        Area {
+            rect,
+            view: Some(self.visible()),
+            layer: self.layer,
+            frame: self.frame.clone(),
+        }
     }
 
     /// Room for something floating `width` by `height` beside `anchor` --
     /// a menu under its button, a submenu beside its row -- on `placement`'s
-    /// side, or the other if that has more room for it; `gap` away from the
-    /// anchor, inside the screen, and never over the anchor. Shorter (or
-    /// narrower) than asked for when the screen hasn't room for it: what's
-    /// in it then scrolls. Draw in it on a layer above the page
-    /// ([`Ui::with_layer`] with [`crate::Layer::OVERLAY`]).
+    /// side, or another if that has more room for it; `gap` away from the
+    /// anchor, inside the page, never over the anchor and never over a
+    /// float placed earlier in the frame. Shorter (or narrower) than asked
+    /// for when the page hasn't room for it: what's in it then scrolls.
+    /// What's shown in it is drawn on [`Layer::OVERLAY`], over the page.
     pub fn float(
-        ui: &Ui,
+        &self,
         anchor: Rect,
         width: f32,
         height: f32,
         placement: Placement,
         gap: f32,
     ) -> Area {
-        let screen = ui.input().viewport.unwrap_or_else(|| {
-            Rect::new(
-                f32::MIN / 4.0,
-                f32::MIN / 4.0,
-                f32::MAX / 2.0,
-                f32::MAX / 2.0,
-            )
-        });
+        self.float_on(Layer::OVERLAY, anchor, width, height, placement, gap)
+    }
+
+    /// [`Area::float`], drawn on `layer` (a tooltip's, say).
+    pub fn float_on(
+        &self,
+        layer: Layer,
+        anchor: Rect,
+        width: f32,
+        height: f32,
+        placement: Placement,
+        gap: f32,
+    ) -> Area {
+        let page = self.frame.page;
+        let mut floats = self.frame.floats.borrow_mut();
+        let rect = place_float(
+            page,
+            anchor,
+            &floats,
+            width.max(0.0),
+            height.max(0.0),
+            placement,
+            gap.max(0.0),
+        );
+        floats.push(rect);
         Area {
-            rect: float_rect(
-                screen,
-                anchor,
-                width.max(0.0),
-                height.max(0.0),
-                placement,
-                gap.max(0.0),
-            ),
+            rect,
+            view: None,
+            layer: Some(layer),
+            frame: self.frame.clone(),
         }
     }
 
-    /// Kept inside `bounds`: a cut never reaches out of what it was cut from.
-    fn within(self, bounds: Rect) -> Area {
-        let x = self.rect.x.clamp(bounds.x, bounds.right());
-        let y = self.rect.y.clamp(bounds.y, bounds.bottom());
-        let right = self.rect.right().clamp(x, bounds.right());
-        let bottom = self.rect.bottom().clamp(y, bounds.bottom());
-        Area {
-            rect: Rect::new(x, y, right - x, bottom - y),
-        }
-    }
+}
+
+/// `rect` kept inside `bounds`: a cut never reaches out of what it was cut
+/// from.
+fn within(rect: Rect, bounds: Rect) -> Rect {
+    let x = rect.x.clamp(bounds.x, bounds.right());
+    let y = rect.y.clamp(bounds.y, bounds.bottom());
+    let right = rect.right().clamp(x, bounds.right());
+    let bottom = rect.bottom().clamp(y, bounds.bottom());
+    Rect::new(x, y, right - x, bottom - y)
 }
 
 /// Things down a column, each as tall as it says it is at the column's
@@ -363,7 +465,86 @@ impl Normalized for Rect {
     }
 }
 
-/// Where [`Area::float`] puts it.
+/// Where [`Area::float`] puts it: on `placement`'s side of `anchor` (or the
+/// other, if that has more room for it), unless a float already placed is
+/// in its way; then the other side, then the two across, the first with
+/// nothing in its way; if each has, the one with the most room once cut
+/// back off what's in its way. So it never covers the anchor or another
+/// float, whatever is asked.
+fn place_float(
+    page: Rect,
+    anchor: Rect,
+    floats: &[Rect],
+    width: f32,
+    height: f32,
+    placement: Placement,
+    gap: f32,
+) -> Rect {
+    let sides = match placement {
+        Placement::Below => [Placement::Below, Placement::Above, Placement::Right, Placement::Left],
+        Placement::Above => [Placement::Above, Placement::Below, Placement::Right, Placement::Left],
+        Placement::Right => [Placement::Right, Placement::Left, Placement::Below, Placement::Above],
+        Placement::Left => [Placement::Left, Placement::Right, Placement::Below, Placement::Above],
+    };
+    let mut best: Option<Rect> = None;
+    for side in sides {
+        let (placed, side) = float_rect(page, anchor, width, height, side, gap);
+        let rect = clear_of(placed, side, anchor, floats);
+        if rect == placed {
+            return rect;
+        }
+        let size = |r: Rect| r.width * r.height;
+        if best.is_none_or(|b| size(rect) > size(b)) {
+            best = Some(rect);
+        }
+    }
+    best.unwrap_or_default()
+}
+
+/// Whether `a` and `b` share more than an edge.
+fn cross(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+/// `rect`, which grows away from its anchor on `side`, cut back from its
+/// far end until nothing of `anchor` and `floats` is in it; with no room,
+/// if something reaches back to where it starts.
+fn clear_of(mut rect: Rect, side: Placement, anchor: Rect, floats: &[Rect]) -> Rect {
+    // Each cut shrinks it, so as many passes as there are things in its way.
+    for _ in 0..=floats.len() {
+        let Some(o) = std::iter::once(&anchor)
+            .chain(floats)
+            .copied()
+            .find(|o| cross(rect, *o))
+        else {
+            return rect;
+        };
+        rect = match side {
+            Placement::Below => Rect {
+                height: (o.y - rect.y).max(0.0),
+                ..rect
+            },
+            Placement::Above => {
+                let bottom = rect.bottom();
+                let y = o.bottom().min(bottom);
+                Rect::new(rect.x, y, rect.width, bottom - y)
+            }
+            Placement::Right => Rect {
+                width: (o.x - rect.x).max(0.0),
+                ..rect
+            },
+            Placement::Left => {
+                let right = rect.right();
+                let x = o.right().min(right);
+                Rect::new(x, rect.y, right - x, rect.height)
+            }
+        };
+    }
+    rect
+}
+
+/// Where [`Area::float`] would put it, `placement`'s side or the other,
+/// with nothing but the anchor in its way.
 fn float_rect(
     screen: Rect,
     anchor: Rect,
@@ -371,7 +552,7 @@ fn float_rect(
     height: f32,
     placement: Placement,
     gap: f32,
-) -> Rect {
+) -> (Rect, Placement) {
     // The room on each side of the anchor, inside the screen.
     let below = screen.bottom() - (anchor.bottom() + gap);
     let above = anchor.y - gap - screen.y;
@@ -407,7 +588,7 @@ fn float_rect(
             .clamp(screen.y, (screen.bottom() - rect.height).max(screen.y)),
         ..rect
     };
-    on_screen(match side {
+    let rect = on_screen(match side {
         Placement::Below | Placement::Above => {
             let (x, width) = slide(anchor.x, width, screen.x, screen.right());
             let height = height.min(room);
@@ -428,7 +609,8 @@ fn float_rect(
             };
             Rect::new(x, y, width, height)
         }
-    })
+    });
+    (rect, side)
 }
 
 /// Items of their own widths side by side, run on to the next line where a
@@ -521,7 +703,9 @@ mod tests {
     }
 
     fn apart(a: Rect, b: Rect) -> bool {
-        a.right() <= b.x + 0.01
+        // Room with nothing in it covers nothing.
+        a.width <= 0.0 || a.height <= 0.0 || b.width <= 0.0 || b.height <= 0.0
+            || a.right() <= b.x + 0.01
             || b.right() <= a.x + 0.01
             || a.bottom() <= b.y + 0.01
             || b.bottom() <= a.y + 0.01
@@ -584,19 +768,19 @@ mod tests {
         }
     }
 
-    fn ui(screen: Rect) -> Ui {
-        let mut ui = Ui::default();
-        ui.begin(Input {
-            viewport: Some(screen),
-            ..Default::default()
-        });
-        ui
+    fn page(ui: &mut Ui, screen: Rect) -> Area {
+        Area::begin(
+            ui,
+            Input {
+                viewport: Some(screen),
+                ..Default::default()
+            },
+        )
     }
 
     #[test]
     fn a_float_never_covers_its_anchor_and_stays_on_screen() {
         let screen = Rect::new(0.0, 0.0, 400.0, 300.0);
-        let ui = ui(screen);
         let anchors = [
             Rect::new(10.0, 10.0, 80.0, 24.0),
             Rect::new(300.0, 260.0, 80.0, 24.0),
@@ -612,7 +796,9 @@ mod tests {
         for anchor in anchors {
             for placement in placements {
                 for (w, h) in [(120.0, 80.0), (500.0, 500.0), (0.0, 0.0)] {
-                    let float = Area::float(&ui, anchor, w, h, placement, 4.0).rect();
+                    // Each on a page of its own: no other float in its way.
+                    let page = Area::root(screen);
+                    let float = page.float(anchor, w, h, placement, 4.0).rect();
                     assert!(inside(float, screen), "{anchor:?} {placement:?}: {float:?}");
                     assert!(apart(float, anchor), "{anchor:?} {placement:?}: {float:?}");
                 }
@@ -622,9 +808,9 @@ mod tests {
 
     #[test]
     fn a_dropdown_near_the_bottom_opens_upwards_shortened_to_the_room() {
-        let ui = ui(Rect::new(0.0, 0.0, 400.0, 300.0));
+        let page = Area::root(Rect::new(0.0, 0.0, 400.0, 300.0));
         let button = Rect::new(20.0, 250.0, 100.0, 30.0);
-        let menu = Area::float(&ui, button, 160.0, 400.0, Placement::Below, 4.0).rect();
+        let menu = page.float(button, 160.0, 400.0, Placement::Below, 4.0).rect();
         assert_eq!(menu, Rect::new(20.0, 0.0, 160.0, 246.0));
     }
 
@@ -653,5 +839,97 @@ mod tests {
         let rooms = Flow::new(&wide, 30.0, 10.0).place(Rect::new(0.0, 0.0, 200.0, 70.0));
         assert_eq!(rooms[0].width, 200.0);
         assert_eq!(rooms[1].y, 40.0);
+    }
+
+    #[test]
+    fn floats_of_a_frame_never_cover_one_another() {
+        let screen = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let mut ui = Ui::default();
+        // Menus, submenus and tooltips asked for all over the page, each as
+        // big as it likes: none may cover another, nor its own anchor.
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for _ in 0..40 {
+            let page = page(&mut ui, screen);
+            let mut placed: Vec<(Rect, Rect)> = Vec::new();
+            for _ in 0..8 {
+                let anchor = Rect::new(next() * 380.0, next() * 280.0, 10.0 + next() * 60.0, 10.0 + next() * 30.0);
+                let placement = [Placement::Below, Placement::Above, Placement::Right, Placement::Left]
+                    [(next() * 4.0) as usize % 4];
+                let float = page
+                    .float(anchor, 20.0 + next() * 300.0, 20.0 + next() * 300.0, placement, 4.0)
+                    .rect();
+                assert!(inside(float, screen), "{float:?}");
+                assert!(apart(float, anchor), "{float:?} over its anchor {anchor:?}");
+                for (other, _) in &placed {
+                    assert!(apart(float, *other), "{float:?} over {other:?}");
+                }
+                placed.push((float, anchor));
+            }
+        }
+    }
+
+    #[test]
+    fn a_submenu_opens_beside_its_menu_not_over_it() {
+        let mut ui = Ui::default();
+        let page = page(&mut ui, Rect::new(0.0, 0.0, 400.0, 300.0));
+        let menu = page
+            .float(Rect::new(10.0, 10.0, 80.0, 24.0), 160.0, 200.0, Placement::Below, 4.0)
+            .rect();
+        // Its row is in the menu, so the menu is in the way to its right
+        // only past the row: the submenu goes beside the menu.
+        let row = Rect::new(menu.x, menu.y + 40.0, menu.width, 30.0);
+        let sub = page.float(row, 140.0, 120.0, Placement::Right, 0.0).rect();
+        assert!(apart(sub, menu), "{sub:?} over {menu:?}");
+        assert_eq!(sub.x, menu.right());
+    }
+
+    #[test]
+    fn what_is_drawn_in_an_area_is_cut_at_its_edge() {
+        let mut ui = Ui::default();
+        let mut page = page(&mut ui, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let left = page.take(Side::Left, 80.0, 10.0).unwrap();
+        let right_room = page.rect();
+        left.show(&mut ui, |ui, rect| {
+            // Past its room, over where the right one is.
+            ui.panel(Rect::new(rect.x, rect.y, 300.0, 40.0));
+        });
+        page.show(&mut ui, |ui, rect| ui.panel(rect));
+        let commands = ui.end().to_vec();
+        let first = commands[0].clip.unwrap();
+        assert!(first.right() <= 80.0 + 0.01, "{first:?}");
+        assert!(apart(first, right_room));
+    }
+
+    #[test]
+    fn scrolled_content_is_seen_only_through_its_view() {
+        let mut ui = Ui::default();
+        let mut page = page(&mut ui, Rect::new(0.0, 0.0, 300.0, 200.0));
+        let view = page.take(Side::Top, 50.0, 0.0).unwrap();
+        let mut content = view.scrolled(Axis::Horizontal, 900.0, 100.0);
+        let far = content.take(Side::Right, 100.0, 0.0).unwrap();
+        // Scrolled out of the view: there, but not seen.
+        assert!(far.rect().x > 300.0);
+        assert_eq!(far.visible().width, 0.0);
+        far.show(&mut ui, |ui, rect| ui.panel(rect));
+        let clip = ui.end()[0].clip.unwrap();
+        assert!(clip.width <= 0.01 || clip.x >= 300.0, "{clip:?}");
+    }
+
+    #[test]
+    fn a_float_is_drawn_over_the_page_whatever_clips_where_it_was_asked_for() {
+        let mut ui = Ui::default();
+        let mut page = page(&mut ui, Rect::new(0.0, 0.0, 300.0, 200.0));
+        let button = page.take(Side::Top, 30.0, 0.0).unwrap();
+        button.canvas(&mut ui, |ui, rect| {
+            let menu = button.float(rect, 120.0, 100.0, Placement::Below, 4.0);
+            menu.show(ui, |ui, rect| ui.panel(rect));
+        });
+        let commands = ui.end().to_vec();
+        let menu = commands.iter().find(|c| c.layer == Layer::OVERLAY).unwrap();
+        assert_eq!(menu.clip.unwrap().height, 100.0);
     }
 }

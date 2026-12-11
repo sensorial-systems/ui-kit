@@ -1,17 +1,21 @@
 //! Whether a frame's interface keeps out of its own way: a rule a test
 //! holds a screen to at every size and in every language it is shown in.
 //!
-//! Two checks, neither knowing anything about the app:
+//! Three checks, the last two knowing nothing about the app:
 //!
 //! - [`Regions`]: the app names the room each control takes (`claim`), and
 //!   no two may intersect unless one was claimed inside the other
 //!   (`within`) or the pair is let be (`allow`).
+//! - [`boxes`]: read off the frame's draw commands with nothing named:
+//!   controls and panels that cross or hide one another, run off the page,
+//!   are squeezed to nothing, or are drawn in no [`Area`](crate::Area)
+//!   ([`unplaced`]).
 //! - [`texts`]: read off the frame's draw commands with nothing named: text
 //!   wider than the box it was set in ([`Fault::Spills`]), text set too
 //!   small to read ([`Fault::Small`]), and two texts drawn over each other
 //!   ([`Fault::Collide`]).
 
-use crate::{DrawCommand, Style, TextAlign, TextOverflow, Ui};
+use crate::{DrawCommand, Layer, Material, Style, TextAlign, TextOverflow, Ui};
 use ui_kit_core::Rect;
 
 /// How much of `a` and `b` is shared: the rect, when they share more than
@@ -314,6 +318,9 @@ pub enum BoxFault {
     OffPage { name: String, by: f32, at: Rect },
     /// Text given no room: squeezed out by what's beside it.
     NoRoom { name: String, at: Rect },
+    /// Drawn on the page outside every [`Area`](crate::Area): room nothing
+    /// was given, so nothing keeps it off what else is there.
+    Unplaced { name: String, at: Rect },
 }
 
 impl std::fmt::Display for BoxFault {
@@ -337,6 +344,9 @@ impl std::fmt::Display for BoxFault {
             BoxFault::NoRoom { name, at } => {
                 write!(f, "{name} is given no room at {:.0}, {:.0}", at.x, at.y)
             }
+            BoxFault::Unplaced { name, at } => {
+                write!(f, "{name} is drawn in no area at {:.0}, {:.0}", at.x, at.y)
+            }
         }
     }
 }
@@ -352,6 +362,29 @@ fn box_name(command: &DrawCommand) -> String {
     } else {
         format!("{} \"{}\"", command.kind, command.text)
     }
+}
+
+/// What of a frame is drawn on the page in no [`Area`](crate::Area): with
+/// no clip, below the layers of dialogs and popups (which float over the
+/// page and are placed by [`Area::float`](crate::Area::float) or the
+/// popups of the [`Ui`]). Everything an area shows is clipped to it, so
+/// what isn't was drawn in room nobody was given. Commands that draw
+/// nothing -- see-through, or of no size -- aren't looked at.
+pub fn unplaced(commands: &[DrawCommand], rule: TextRule) -> Vec<BoxFault> {
+    commands
+        .iter()
+        .filter(|c| c.clip.is_none() && c.layer < Layer::MODAL)
+        .filter(|c| c.rect.width > 0.0 && c.rect.height > 0.0)
+        .filter(|c| {
+            let style = &c.style;
+            let text = !c.text.trim().is_empty() && style.foreground[3] >= rule.min_alpha;
+            let fill = style.fill[3].max(style.stroke[3]) > 0.0
+                || style.gradient_end.is_some_and(|g| g[3] > 0.0);
+            let custom = !matches!(style.material, Material::Solid);
+            text || fill || custom || c.rich_text.is_some()
+        })
+        .map(|c| BoxFault::Unplaced { name: box_name(c), at: c.rect })
+        .collect()
 }
 
 /// The faults in where a frame's boxes are, on a `page` -- as wide as the
@@ -371,7 +404,7 @@ pub fn boxes(
     is_box: impl Fn(&str) -> bool,
 ) -> Vec<BoxFault> {
     let slack = rule.slack;
-    let mut faults = Vec::new();
+    let mut faults = unplaced(commands, rule);
     for command in commands {
         let r = command.rect;
         if !command.text.trim().is_empty() && (r.width < 1.0 || r.height < 1.0) {
@@ -637,22 +670,22 @@ mod tests {
 
     #[test]
     fn a_control_on_its_card_is_clear() {
-        let card = boxed("panel", "", Rect::new(20.0, 20.0, 300.0, 200.0), None);
-        let button = boxed("button", "Save", Rect::new(40.0, 40.0, 100.0, 36.0), None);
+        let card = boxed("panel", "", Rect::new(20.0, 20.0, 300.0, 200.0), Some(PAGE));
+        let button = boxed("button", "Save", Rect::new(40.0, 40.0, 100.0, 36.0), Some(PAGE));
         assert_eq!(misplaced(&[card, button]), Vec::<String>::new());
     }
 
     #[test]
     fn a_control_run_out_of_its_card_crosses_it() {
-        let card = boxed("panel", "", Rect::new(20.0, 20.0, 300.0, 200.0), None);
-        let button = boxed("button", "Save", Rect::new(40.0, 200.0, 100.0, 36.0), None);
+        let card = boxed("panel", "", Rect::new(20.0, 20.0, 300.0, 200.0), Some(PAGE));
+        let button = boxed("button", "Save", Rect::new(40.0, 200.0, 100.0, 36.0), Some(PAGE));
         assert_eq!(misplaced(&[card, button]).len(), 1);
     }
 
     #[test]
     fn a_control_under_the_next_card_is_covered() {
-        let button = boxed("button", "Save", Rect::new(40.0, 240.0, 100.0, 36.0), None);
-        let mut next = boxed("panel", "", Rect::new(20.0, 230.0, 300.0, 200.0), None);
+        let button = boxed("button", "Save", Rect::new(40.0, 240.0, 100.0, 36.0), Some(PAGE));
+        let mut next = boxed("panel", "", Rect::new(20.0, 230.0, 300.0, 200.0), Some(PAGE));
         next.style.fill = [1.0, 1.0, 1.0, 0.4];
         let found = misplaced(&[button, next]);
         assert!(found[0].contains("is under"), "{found:?}");
@@ -673,15 +706,16 @@ mod tests {
 
     #[test]
     fn text_squeezed_to_nothing_is_given_no_room() {
-        let squeezed = label("Compact", Rect::new(320.0, 40.0, 0.0, 28.0), 12.0);
+        let mut squeezed = label("Compact", Rect::new(320.0, 40.0, 0.0, 28.0), 12.0);
+        squeezed.clip = Some(PAGE);
         let found = misplaced(&[squeezed]);
         assert!(found[0].contains("no room"), "{found:?}");
     }
 
     #[test]
     fn marks_smaller_than_a_control_are_not_looked_at() {
-        let track = boxed("panel", "", Rect::new(20.0, 20.0, 200.0, 6.0), None);
-        let knob = boxed("panel", "", Rect::new(60.0, 16.0, 14.0, 14.0), None);
+        let track = boxed("panel", "", Rect::new(20.0, 20.0, 200.0, 6.0), Some(PAGE));
+        let knob = boxed("panel", "", Rect::new(60.0, 16.0, 14.0, 14.0), Some(PAGE));
         assert_eq!(misplaced(&[track, knob]), Vec::<String>::new());
     }
 
@@ -701,5 +735,19 @@ mod tests {
         off.clip = Some(PAGE);
         let found = misplaced(&[off]);
         assert!(found[0].contains("off the page"), "{found:?}");
+    }
+
+    #[test]
+    fn what_is_drawn_in_no_area_is_unplaced_but_a_popup_is_not() {
+        let loose = boxed("button", "Save", Rect::new(40.0, 40.0, 100.0, 36.0), None);
+        let found = misplaced(&[loose]);
+        assert!(found[0].contains("in no area"), "{found:?}");
+        let mut popup = boxed("panel", "", Rect::new(40.0, 40.0, 100.0, 36.0), None);
+        popup.layer = Layer::OVERLAY;
+        assert_eq!(misplaced(&[popup]), Vec::<String>::new());
+        let mut clear = boxed("panel", "", Rect::new(40.0, 40.0, 100.0, 36.0), None);
+        clear.style.fill = [0.0; 4];
+        clear.style.stroke = [0.0; 4];
+        assert_eq!(misplaced(&[clear]), Vec::<String>::new(), "draws nothing");
     }
 }

@@ -3,6 +3,14 @@
 //! -- is room nothing checks, which is how things come to be drawn over each
 //! other. So is an `Area::root(..)` anywhere but a window's host.
 //!
+//! And a component is placed by the [`Area`](ui_kit_immediate::Area) it's
+//! given, not by a rect: a public function of the interface's crates that
+//! takes a `Rect` is a component that can be put anywhere, over anything.
+//! Only marks -- shapes, meshes, icons and paint drawn inside a component's
+//! own area ([`MARKS`]) -- and the hosts that make the page take rects.
+//! `placement-debt.txt` counts those still left, as `layout-debt.txt` does
+//! hand-built rects, and only lets them go down.
+//!
 //! The code isn't all cut from areas yet. `layout-debt.txt`, at the root of
 //! the repository, holds how many hand-built rects each file still has; this
 //! fails when a file has more than it holds, so the count can only go down.
@@ -19,6 +27,29 @@ use std::path::{Path, PathBuf};
 const EXEMPT: [&str; 2] = [
     "crates/ui-kit-immediate/src/area.rs",
     "crates/ui-kit-immediate/src/audit.rs",
+];
+
+/// Files of marks: what's drawn inside a component's area, where its own
+/// shapes are -- vector shapes, SVG, icons, meshes, gradients, paint. They
+/// take the rect they're drawn in and place nothing.
+const MARKS: [&str; 7] = [
+    "crates/ui-kit-immediate/src/vector.rs",
+    "crates/ui-kit-immediate/src/svg.rs",
+    "crates/ui-kit-immediate/src/icon.rs",
+    "crates/ui-kit-aqua/src/mesh.rs",
+    "crates/ui-kit-aqua/src/gradient.rs",
+    "crates/ui-kit-sensorial/src/paint.rs",
+    "crates/ui-kit-core/src/lib.rs",
+];
+
+/// The crates whose components are placed by areas: the interface's, not
+/// the hosts' (app, window's native side, wgpu), which make the page.
+const PLACED: [&str; 5] = [
+    "crates/ui-kit-immediate/src/",
+    "crates/ui-kit-aqua/src/",
+    "crates/ui-kit-sensorial/src/",
+    "crates/ui-kit-code-editor/src/",
+    "crates/ui-kit-window/src/chrome.rs",
 ];
 
 fn root() -> PathBuf {
@@ -86,6 +117,50 @@ fn count(source: &str) -> usize {
     found
 }
 
+/// How many public functions in `source`, before its tests, take a `Rect`:
+/// components that place themselves where they're told.
+fn placements(source: &str) -> usize {
+    let code = source.split("#[cfg(test)]\nmod tests {").next().unwrap_or(source);
+    let mut found = 0;
+    let mut rest = code;
+    while let Some(at) = rest.find("pub fn ") {
+        let after = &rest[at..];
+        // The signature: to the body's brace, or the `;` of a declaration.
+        let end = after.find(['{', ';']).unwrap_or(after.len());
+        let signature = &after[..end];
+        let params = signature
+            .find('(')
+            .map_or("", |open| &signature[open..signature.rfind(')').unwrap_or(signature.len())]);
+        if params.contains(": Rect") || params.contains(": &Rect") {
+            found += 1;
+        }
+        rest = &after[end.max(1)..];
+    }
+    found
+}
+
+fn current_placements() -> BTreeMap<String, usize> {
+    let root = root();
+    let mut files = Vec::new();
+    sources(&root.join("crates"), &mut files);
+    let mut counts = BTreeMap::new();
+    for file in files {
+        let name = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        if !PLACED.iter().any(|p| name.starts_with(p))
+            || MARKS.contains(&name.as_str())
+            || EXEMPT.contains(&name.as_str())
+            || name.contains("/tests/")
+        {
+            continue;
+        }
+        let n = placements(&fs::read_to_string(&file).unwrap());
+        if n > 0 {
+            counts.insert(name, n);
+        }
+    }
+    counts
+}
+
 fn current() -> BTreeMap<String, usize> {
     let root = root();
     let mut files = Vec::new();
@@ -125,15 +200,12 @@ fn recorded(path: &Path) -> BTreeMap<String, usize> {
         .collect()
 }
 
-#[test]
-fn hand_built_rects_only_ever_go_down() {
-    let path = root().join("layout-debt.txt");
-    let now = current();
+/// Holds `now` to the counts in `file`: none may grow; when one has
+/// fallen, the file is to be brought down to match (`UPDATE_LAYOUT_DEBT=1`).
+fn ratchet(file: &str, header: &str, now: BTreeMap<String, usize>, grew: &str) {
+    let path = root().join(file);
     if std::env::var_os("UPDATE_LAYOUT_DEBT").is_some() {
-        let mut text = String::from(
-            "# Rects each file still builds by hand rather than cutting from an Area.\n\
-             # Only ever lowered: see crates/ui-kit-immediate/tests/layout_debt.rs.\n",
-        );
+        let mut text = String::from(header);
         for (file, n) in &now {
             text += &format!("{n} {file}\n");
         }
@@ -160,18 +232,53 @@ fn hand_built_rects_only_ever_go_down() {
             paid.push(format!("  {file}: {before} -> {after}"));
         }
     }
-    assert!(
-        grown.is_empty(),
-        "rects built by hand rather than cut from an Area:\n{}\n\
-         cut them from the Area the code was given (Area::take, split, place, float)",
-        grown.join("\n")
-    );
+    assert!(grown.is_empty(), "{grew}:\n{}", grown.join("\n"));
     assert!(
         paid.is_empty(),
-        "fewer rects built by hand than layout-debt.txt holds -- well done; \
-         run with UPDATE_LAYOUT_DEBT=1 to bring it down:\n{}",
+        "fewer than {file} holds -- well done; run with UPDATE_LAYOUT_DEBT=1 \
+         to bring it down:\n{}",
         paid.join("\n")
     );
+}
+
+#[test]
+fn hand_built_rects_only_ever_go_down() {
+    ratchet(
+        "layout-debt.txt",
+        "# Rects each file still builds by hand rather than cutting from an Area.\n\
+         # Only ever lowered: see crates/ui-kit-immediate/tests/layout_debt.rs.\n",
+        current(),
+        "rects built by hand rather than cut from an Area; \
+         cut them from the Area the code was given (Area::take, split, place, float)",
+    );
+}
+
+#[test]
+fn components_placed_by_a_rect_only_ever_go_down() {
+    ratchet(
+        "placement-debt.txt",
+        "# Public functions each file still has that take a Rect: components\n\
+         # placed where they're told rather than by the Area they're given.\n\
+         # Only ever lowered: see crates/ui-kit-immediate/tests/layout_debt.rs.\n",
+        current_placements(),
+        "components placed by a Rect; take an Area and draw in it (Area::show)",
+    );
+}
+
+#[test]
+fn rects_in_signatures_are_counted_across_lines() {
+    let source = "
+        pub fn show(&self, ui: &mut Ui, rect: Rect) {}
+        pub fn draw(
+            ui: &mut Ui,
+            area: Area,
+            at: Rect,
+        ) -> Rect { at }
+        pub fn width(&self) -> Rect { todo!() }
+        fn private(rect: Rect) {}
+        pub fn place(area: Area) {}
+    ";
+    assert_eq!(placements(source), 2);
 }
 
 #[test]
