@@ -995,26 +995,35 @@ impl Gallery {
     fn browser(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "Browser Containers");
         paragraph(ui, page, "Presentation-only browser chrome and controlled tabs. The caller supplies addresses, panels, state, and behavior.");
-        let card = page.card(430.0);
+        // The badge beside the heading where both fit, under it where they
+        // don't; the card grows by the badge's line.
+        const TITLE: &str = "Browser + TabbedContainer";
+        const BADGE: (f32, f32) = (135.0, 26.0);
+        let title_label = Label::heading(18.0).ellipsis();
+        let beside = title_label.width(ui, TITLE) + 12.0 + BADGE.0 <= page.width() - 40.0;
+        let badge_line = if beside { 0.0 } else { BADGE.1 + 8.0 };
+        let card = page.card(430.0 + badge_line);
         let card = self.card(ui, card);
         let (heading, browser) = card
             .inset(Insets::new(20.0, 16.0, 20.0, 26.0))
-            .split_top(30.0, 14.0);
-        // The badge keeps its width; the heading has what's left beside it.
-        let (title, badge) = heading.split_right(135.0, 12.0);
-        Label::heading(18.0).ellipsis().show(
-            ui,
-            title.split_left(400.0, 0.0).0,
-            "Browser + TabbedContainer",
-        );
-        Badge::new(StatusVariant::Info).show(
-            ui,
-            badge.align(
-                135.0,
-                26.0,
+            .split_top(30.0 + badge_line, 14.0);
+        let (title, badge) = if beside {
+            let (title, badge) = heading.split_right(BADGE.0, 12.0);
+            let badge = badge.align(
+                BADGE.0,
+                BADGE.1,
                 HorizontalAlignment::Right,
                 VerticalAlignment::Bottom,
-            ),
+            );
+            (title.split_left(400.0, 0.0).0, badge)
+        } else {
+            let (title, badge) = heading.split_top(30.0, 8.0);
+            (title, badge.split_left(BADGE.0, 0.0).0)
+        };
+        title_label.show(ui, title, TITLE);
+        Badge::new(StatusVariant::Info).show(
+            ui,
+            badge,
             &format!("{} interactions", self.interactions),
         );
         let (events, content) = Browser.show(ui, "browser", browser, &mut self.browser);
@@ -2216,7 +2225,31 @@ impl Gallery {
         );
         page.space(GRAPH_SPACE);
 
-        let card = page.card(370.0);
+        // Where the stage has room for the four side by side they're spread
+        // across it, each at a fraction of it by its top-left corner, and
+        // joined side to side. Where it hasn't, they step down it one under
+        // another, each in a row as tall as its outline, and joined from
+        // below.
+        const SLOT: (f32, f32) = (124.0, 44.0);
+        const ROW_GAP: f32 = 12.0;
+        let nodes = [
+            (0.04, 0.35, "Box", NodeShape::Box),
+            (0.28, 0.65, "Circle", NodeShape::Circle),
+            (0.53, 0.35, "Pill", NodeShape::Pill),
+            (0.78, 0.65, "Diamond", NodeShape::Diamond),
+        ];
+        // How far each node's outline reaches above and below its slot.
+        let reach = nodes.map(|(_, _, _, shape)| {
+            (GraphNode::new(shape).outline(SLOT.0, SLOT.1).1 - SLOT.1).max(0.0) * 0.5
+        });
+        let spread = page.width() - 170.0 >= 550.0;
+        let stage_height = if spread {
+            220.0
+        } else {
+            reach.iter().map(|r| SLOT.1 + 2.0 * r).sum::<f32>()
+                + ROW_GAP * (nodes.len() - 1) as f32
+        };
+        let card = page.card(70.0 + stage_height + if spread { 80.0 } else { 24.0 });
         let card = self.card(ui, card);
         let (heading, stage_room) = card.split_top(70.0, 0.0);
         Label::heading(18.0).ellipsis().show(
@@ -2227,58 +2260,56 @@ impl Gallery {
                 .0,
             "Node & Edge Shapes Playground",
         );
-        // Nodes sit at fractions of the stage, by their top-left corner.
-        // Where the stage has room for the four side by side they're spread
-        // across it; where it hasn't, they step down it one under another.
-        let spread = stage_room.width() - 170.0 >= 550.0;
         let room = stage_room.inset(Insets::new(
             28.0,
             0.0,
             if spread { 142.0 } else { 20.0 },
             0.0,
         ));
-        let stage = room.rect().split_top(220.0, 0.0).0;
-        let step = (stage.width - 124.0).max(0.0) / 3.0;
-        let shapes: Vec<(Rect, &str, NodeShape)> = [
-            (0.04, 0.35, "Box", NodeShape::Box),
-            (0.28, 0.65, "Circle", NodeShape::Circle),
-            (0.53, 0.35, "Pill", NodeShape::Pill),
-            (0.78, 0.65, "Diamond", NodeShape::Diamond),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, (fx, fy, label, shape))| {
-            let (x, y) = if spread {
-                (fx * stage.width, fy * stage.height)
-            } else {
-                (i as f32 * step, i as f32 * (stage.height - 44.0) / 3.0)
-            };
-            (
+        let stage = room.rect().split_top(stage_height, 0.0).0;
+        let step = (stage.width - SLOT.0).max(0.0) / (nodes.len() - 1) as f32;
+        let mut rest = stage;
+        let shapes: Vec<(Rect, &str, NodeShape)> = nodes
+            .into_iter()
+            .zip(reach)
+            .enumerate()
+            .map(|(i, ((fx, fy, label, shape), reach))| {
                 // Each node's label slot, kept on the stage.
-                stage
-                    .split_left(x, 0.0)
-                    .1
-                    .split_top(y, 0.0)
-                    .1
-                    .split_left(124.0, 0.0)
-                    .0
-                    .split_top(44.0, 0.0)
-                    .0,
-                label,
-                shape,
-            )
-        })
-        .collect();
+                let slot = if spread {
+                    stage
+                        .split_left(fx * stage.width, 0.0)
+                        .1
+                        .split_top(fy * stage.height, 0.0)
+                        .1
+                } else {
+                    let (row, below) = rest.split_top(SLOT.1 + 2.0 * reach, ROW_GAP);
+                    rest = below;
+                    row.split_top(reach, 0.0).1.split_left(i as f32 * step, 0.0).1
+                };
+                let slot = slot.split_left(SLOT.0, 0.0).0.split_top(SLOT.1, 0.0).0;
+                (slot, label, shape)
+            })
+            .collect();
         room.canvas(ui, |ui, _| {
-            for pair in shapes.windows(2) {
+            for (pair, reach) in shapes.windows(2).zip(reach.windows(2)) {
                 let (from, to) = (pair[0].0, pair[1].0);
-                kit::elbow(
-                    ui,
-                    Point::new(from.right(), from.y + from.height * 0.5),
-                    Point::new(to.x, to.y + to.height * 0.5),
-                    2.0,
-                    INFO,
-                );
+                if spread {
+                    kit::elbow(
+                        ui,
+                        Point::new(from.right(), from.y + from.height * 0.5),
+                        Point::new(to.x, to.y + to.height * 0.5),
+                        2.0,
+                        INFO,
+                    );
+                } else {
+                    // From under one outline down to the top of the next.
+                    let start = Point::new(from.x + from.width * 0.5, from.bottom() + reach[0]);
+                    let end = Point::new(to.x + to.width * 0.5, to.y - reach[1]);
+                    let mid = (start.y + end.y) * 0.5;
+                    line(ui, start, Point::new(start.x, mid), 2.0, INFO);
+                    line(ui, Point::new(start.x, mid), Point::new(end.x, mid), 2.0, INFO);
+                    line(ui, Point::new(end.x, mid), end, 2.0, INFO);
+                }
             }
         });
         // Each node's room is its outline round its slot, seen through the
