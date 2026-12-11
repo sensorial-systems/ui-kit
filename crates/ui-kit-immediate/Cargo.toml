@@ -2,6 +2,10 @@
 name = "ui-kit-immediate"
 version = "0.1.0"
 edition = "2021"
+[features]
+# `Area::for_harness`: a page for a test harness's frame, for other crates' tests.
+testing = []
+
 [dependencies]
 ui-kit-core = { path = "../ui-kit-core" }
 prism-ui = { git = "https://github.com/sensorial-studio/prism", rev = "8342e258e4da1598b1cad1d56aa4e9091b7302ed" }

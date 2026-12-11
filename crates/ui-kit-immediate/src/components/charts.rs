@@ -583,6 +583,13 @@ impl AreaChart {
         area.show(ui, |ui, rect| self.paint(ui, rect, values))
     }
 
+    /// [`AreaChart::show`], keeping `area` as [`Area::canvas`] does: for
+    /// several charts over one another in one room, series of one quantity
+    /// read against each other.
+    pub fn overlay(&self, ui: &mut Ui, area: &Area, values: &[f32]) {
+        area.canvas(ui, |ui, rect| self.paint(ui, rect, values))
+    }
+
     /// [`AreaChart::show`] at `rect`, inside the area being drawn.
     pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, values: &[f32]) {
         let p = ui.theme.palette;

@@ -100,6 +100,15 @@ impl Area {
         Area::root(page)
     }
 
+    /// The page of a frame a test [`Harness`](crate::Harness) has begun --
+    /// it begins each frame itself -- at `viewport`, the harness's. For tests
+    /// outside this crate (the `testing` feature); an application has
+    /// [`Area::begin`].
+    #[cfg(feature = "testing")]
+    pub fn for_harness(viewport: Rect) -> Area {
+        Area::root(viewport)
+    }
+
     /// A page of its own, `rect`: for this crate's tests and for
     /// [`Area::begin`].
     pub(crate) fn root(rect: Rect) -> Self {
