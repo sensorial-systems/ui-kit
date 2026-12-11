@@ -1,8 +1,8 @@
 use super::theme::{base, faded, on, with_alpha};
 use crate::icon::Icon;
 use crate::layout::{HorizontalAlignment, VerticalAlignment};
-use crate::{Response, Ui};
-use ui_kit_core::{Rect, Style, TextAlign};
+use crate::{Area, Insets, Response, Side, Ui};
+use ui_kit_core::{Style, TextAlign};
 
 /// How a [`Button`] reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -40,6 +40,7 @@ pub struct Button<'a> {
     align: TextAlign,
     font_size: f32,
     padding: Option<f32>,
+    swatch: Option<ui_kit_core::Color>,
 }
 
 impl<'a> Button<'a> {
@@ -55,6 +56,7 @@ impl<'a> Button<'a> {
             align: TextAlign::Center,
             font_size: 14.0,
             padding: None,
+            swatch: None,
         }
     }
 
@@ -97,6 +99,13 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// A dot of `color` near the leading edge, over the button: a colour
+    /// field's. The label keeps its place.
+    pub fn swatch(mut self, color: ui_kit_core::Color) -> Self {
+        self.swatch = Some(color);
+        self
+    }
+
     pub fn align(mut self, align: TextAlign) -> Self {
         self.align = align;
         self
@@ -113,8 +122,13 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// The style the button's surface and label are drawn in.
-    pub fn style(&self, ui: &Ui, rect: Rect) -> Style {
+    /// The style the button's surface and label are drawn in, in `area`.
+    pub fn style(&self, ui: &Ui, area: &Area) -> Style {
+        self.style_for(ui, area.rect().height)
+    }
+
+    /// The style the button is drawn in, `height` tall.
+    pub(crate) fn style_for(&self, ui: &Ui, height: f32) -> Style {
         let p = ui.theme.palette;
         let mut style = base(ui);
         style.font_weight = 500;
@@ -150,7 +164,7 @@ impl<'a> Button<'a> {
             }
         }
         if self.circular {
-            style.radius = rect.height * 0.5;
+            style.radius = height * 0.5;
         }
         if self.disabled {
             style.fill = faded(style.fill, 0.5);
@@ -160,13 +174,15 @@ impl<'a> Button<'a> {
         style
     }
 
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect) -> Response {
-        let response = if self.disabled {
-            Response::default()
-        } else {
-            ui.interact(id, rect)
-        };
-        let style = self.style(ui, rect);
+    /// Draws the button in `area`: its surface fills it, and its icons and
+    /// label are cut from it.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area) -> Response {
+        // Scrolled wholly out of its view: nothing of it shows, and there
+        // is nothing to press.
+        if !super::in_view(&area) {
+            return Response::default();
+        }
+        let style = self.style(ui, &area);
         let color = style.foreground;
         // The renderer centres a plain label; anything else is laid out here,
         // so labels line up whether or not a row has an icon.
@@ -174,37 +190,57 @@ impl<'a> Button<'a> {
             && self.suffix.is_none()
             && self.trailing.is_none()
             && self.align == TextAlign::Center;
-        let focused = ui.focused(id) && !self.disabled;
-        ui.with_style(style.clone(), |ui| {
-            let text = if plain { self.label } else { "" };
-            ui.paint("button", text, rect, 0.0, response, focused);
+        let response = area.canvas(ui, |ui, rect| {
+            let response = if self.disabled {
+                Response::default()
+            } else {
+                ui.interact(id, rect)
+            };
+            let focused = ui.focused(id) && !self.disabled;
+            ui.with_style(style.clone(), |ui| {
+                let text = if plain { self.label } else { "" };
+                ui.paint("button", text, rect, 0.0, response, focused);
+            });
+            if let Some(color) = self.swatch {
+                let dot = rect
+                    .inset_by(Insets::new(10.0, 0.0, 0.0, 0.0))
+                    .split_left(18.0, 0.0)
+                    .0
+                    .center_vertically(18.0);
+                let border = ui.theme.palette.border;
+                super::card::fill_box(ui, dot, color, border, 9.0);
+            }
+            response
         });
         if plain {
             return response;
         }
-        let icon_size = ICON.min(rect.height - 8.0).max(8.0);
-        let icon_in = |area: Rect| {
-            area.align(
-                icon_size,
-                icon_size,
-                HorizontalAlignment::Left,
-                VerticalAlignment::Center,
-            )
+        let icon_size = ICON.min(area.height() - 8.0).max(8.0);
+        let mark = |ui: &mut Ui, slot: Area, icon: Icon| {
+            slot.show(ui, |ui, r| icon.paint(ui, r.center_vertically(icon_size), color));
         };
-        let mut area = rect.inset_by(crate::Insets::symmetric(style.text_padding, 0.0));
-        if let Some(icon) = self.trailing {
-            let (rest, slot) = rect
-                .inset_by(crate::Insets::new(0.0, 0.0, TRAILING_INSET, 0.0))
-                .split_right(icon_size, ICON_GAP);
-            icon.paint(ui, slot.center_vertically(icon_size), color);
-            area.width = (rest.right() - area.x).max(0.0);
-        }
-        if self.label.is_empty() && self.suffix.is_none() {
+        // Only an icon: in the middle of the button, whatever its padding.
+        if self.label.is_empty() && self.suffix.is_none() && self.trailing.is_none() {
             if let Some(icon) = self.icon {
-                icon.paint(ui, rect.centered(icon_size, icon_size), color);
+                let middle = area.place_at_most(
+                    icon_size,
+                    icon_size,
+                    HorizontalAlignment::Center,
+                    VerticalAlignment::Center,
+                );
+                middle.show(ui, |ui, r| icon.paint(ui, r, color));
             }
             return response;
         }
+        let padding = style.text_padding;
+        let area = match self.trailing {
+            Some(icon) => {
+                let mut rest = area.inset(Insets::new(0.0, 0.0, TRAILING_INSET, 0.0));
+                mark(ui, rest.take_at_most(Side::Right, icon_size, ICON_GAP), icon);
+                rest.inset(Insets::new(padding, 0.0, 0.0, 0.0))
+            }
+            None => area.inset(Insets::symmetric(padding, 0.0)),
+        };
         let label = super::Label::new()
             .size(self.font_size)
             .weight(500)
@@ -215,29 +251,22 @@ impl<'a> Button<'a> {
             label.align(self.align).show(ui, area, self.label);
             return response;
         }
-        let text_width = label.width(ui, self.label).min(area.width);
+        let text_width = label.width(ui, self.label).min(area.width());
         let icons = [self.icon, self.suffix].iter().flatten().count() as f32;
         let content = text_width + icons * (icon_size + ICON_GAP);
-        let start = match self.align {
-            TextAlign::Left => area.x,
-            TextAlign::Right => area.right() - content,
-            _ => area.x + (area.width - content) * 0.5,
+        let along = match self.align {
+            TextAlign::Left => HorizontalAlignment::Left,
+            TextAlign::Right => HorizontalAlignment::Right,
+            _ => HorizontalAlignment::Center,
         };
-        let mut row = crate::Strip::row(
-            Rect::new(
-                start.max(area.x),
-                rect.y,
-                content.min(area.width),
-                rect.height,
-            ),
-            ICON_GAP,
-        );
+        let height = area.height();
+        let mut row = area.place_at_most(content, height, along, VerticalAlignment::Center);
         if let Some(icon) = self.icon {
-            icon.paint(ui, icon_in(row.leading(icon_size)), color);
+            mark(ui, row.take_at_most(Side::Left, icon_size, ICON_GAP), icon);
         }
-        label.show(ui, row.leading(text_width), self.label);
+        label.show(ui, row.take_at_most(Side::Left, text_width, ICON_GAP), self.label);
         if let Some(icon) = self.suffix {
-            icon.paint(ui, icon_in(row.leading(icon_size)), color);
+            mark(ui, row.take_at_most(Side::Left, icon_size, ICON_GAP), icon);
         }
         response
     }

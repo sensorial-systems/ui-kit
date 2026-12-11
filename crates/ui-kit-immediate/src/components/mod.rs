@@ -79,3 +79,39 @@ pub use table::{
 pub use timeline::{
     Timeline, TimelineMilestone, TimelineProject, TimelineRange, TimelineState, TimelineTask,
 };
+
+/// `area` whole, and an empty area of the same frame left after it: what a
+/// component keeps to float a popup from once `area` itself is shown.
+pub(crate) fn with_handle(mut area: crate::Area) -> (crate::Area, crate::Area) {
+    let length = area.height();
+    let all = area.take_at_most(crate::Side::Top, length, 0.0);
+    (all, area)
+}
+
+/// A mark's room at `rect` on the canvas `area` -- a graph's node, a
+/// curve's handle -- seen through the canvas: cut from content laid over
+/// it (as a view's scrolled content is), so what of it lies past the
+/// canvas is cut at the canvas's edge rather than squeezed into it.
+pub(crate) fn seen_at(area: &crate::Area, rect: ui_kit_core::Rect) -> crate::Area {
+    use crate::{Axis, Side};
+    let room = area.rect();
+    let (left, top) = (room.x.min(rect.x), room.y.min(rect.y));
+    let (right, bottom) = (
+        room.right().max(rect.right()),
+        room.bottom().max(rect.bottom()),
+    );
+    let mut over = area
+        .scrolled(Axis::Horizontal, right - left, room.x - left)
+        .scrolled(Axis::Vertical, bottom - top, room.y - top);
+    over.skip(Side::Left, rect.x - left);
+    over.skip(Side::Top, rect.y - top);
+    let mut column = over.take_at_most(Side::Left, rect.width, 0.0);
+    column.take_at_most(Side::Top, rect.height, 0.0)
+}
+
+/// Whether any of `area` can be seen: a piece of scrolled content wholly
+/// outside its view isn't drawn at all, as nothing of it would show.
+pub(crate) fn in_view(area: &crate::Area) -> bool {
+    let visible = area.visible();
+    visible.width > 0.0 && visible.height > 0.0
+}

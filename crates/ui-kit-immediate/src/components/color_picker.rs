@@ -1,11 +1,12 @@
 use super::button::{Button, ButtonVariant};
-use super::card::panel;
+use super::card::fill_box;
 use super::input::{swatch, Slider, TextInput};
+use super::with_handle;
 use super::popup;
 use super::theme::{rgb, DANGER, INFO, SUCCESS, WARNING};
 use super::Label;
 use crate::vector::fill_colored_triangles;
-use crate::{Grid, Insets, Layer, Response, Stack, Strip, Ui};
+use crate::{Area, Axis, Insets, Placement, Response, Side, Ui};
 use ui_kit_core::{Color, Rect};
 
 /// A colour from hue, saturation and value, each 0 to 1.
@@ -166,16 +167,16 @@ impl ColorPicker {
     /// How tall the picker is.
     pub const HEIGHT: f32 = 344.0;
 
-    /// Draw the picker in `rect`; returns whether the colour changed.
-    pub fn show(&mut self, ui: &mut Ui, id: &str, rect: Rect) -> bool {
+    /// Draw the picker in `area`; returns whether the colour changed.
+    pub fn show(&mut self, ui: &mut Ui, id: &str, mut area: Area) -> bool {
         let mut changed = false;
         // Mode tabs, the mode's own controls, then alpha, hex and its validation.
-        let (tabs, rest) = rect.split_top(30.0, 12.0);
-        let (body, footer) = rest.split_top(190.0, 12.0);
-        let mut footer = Stack::new(footer, 12.0);
+        let tabs = area.take_at_most(Side::Top, 30.0, 12.0);
+        let body = area.take_at_most(Side::Top, 190.0, 12.0);
+        let mut footer = area;
         for (i, (mode, tab)) in ColorPickerMode::ALL
             .iter()
-            .zip(tabs.columns(5, 0.0))
+            .zip(tabs.even(Axis::Horizontal, 5, 0.0))
             .enumerate()
         {
             let variant = if self.mode == *mode {
@@ -190,7 +191,7 @@ impl ColorPicker {
                 .show(
                     ui,
                     &format!("{id}-mode-{i}"),
-                    tab.inset_by(Insets::new(0.0, 0.0, 4.0, 0.0)),
+                    tab.inset(Insets::new(0.0, 0.0, 4.0, 0.0)),
                 )
                 .clicked
             {
@@ -200,9 +201,16 @@ impl ColorPicker {
         match self.mode {
             ColorPickerMode::Canvas => changed |= self.canvas(ui, id, body),
             ColorPickerMode::Presets => {
-                let swatches = Grid::columns(body, 6, 0.0).with_cell_height(56.0);
-                for (i, color) in PRESETS.iter().enumerate() {
-                    let cell = swatches.cell(i).inset_by(Insets::new(0.0, 0.0, 8.0, 12.0));
+                let mut rows = body;
+                let mut cells = Vec::new();
+                while cells.len() < PRESETS.len() {
+                    let Some(row) = rows.take(Side::Top, 56.0, 0.0) else {
+                        break;
+                    };
+                    cells.extend(row.even(Axis::Horizontal, 6, 0.0));
+                }
+                for (i, (color, cell)) in PRESETS.iter().zip(cells).enumerate() {
+                    let cell = cell.inset(Insets::new(0.0, 0.0, 8.0, 12.0));
                     if swatch(ui, &format!("{id}-preset-{i}"), cell, *color).clicked {
                         self.hex = format!(
                             "#{:02x}{:02x}{:02x}",
@@ -215,35 +223,37 @@ impl ColorPicker {
                     }
                 }
             }
-            ColorPickerMode::Hex => Label::muted().size(13.0).show(
-                ui,
-                body.split_top(50.0, 0.0).0,
-                "Use #RGB, #RGBA, #RRGGBB or #RRGGBBAA.",
-            ),
+            ColorPickerMode::Hex => {
+                let mut body = body;
+                Label::muted().size(13.0).show(
+                    ui,
+                    body.take_at_most(Side::Top, 50.0, 0.0),
+                    "Use #RGB, #RGBA, #RRGGBB or #RRGGBBAA.",
+                )
+            }
             ColorPickerMode::Rgb | ColorPickerMode::Hsl => changed |= self.channels(ui, id, body),
         }
         if changed {
             self.update_hex();
         }
 
-        let mut alpha = Strip::row(footer.row(28.0), 4.0);
-        Label::muted()
-            .size(12.0)
-            .weight(500)
-            .show(ui, alpha.leading(60.0), "Alpha");
-        let before = self.alpha;
-        Slider::new(0.0, 1.0).step(0.01).show(
+        let mut alpha = footer.take_at_most(Side::Top, 28.0, 12.0);
+        Label::muted().size(12.0).weight(500).show(
             ui,
-            &format!("{id}-alpha"),
-            alpha.rest(),
-            &mut self.alpha,
+            alpha.take_at_most(Side::Left, 60.0, 4.0),
+            "Alpha",
         );
+        let before = self.alpha;
+        Slider::new(0.0, 1.0)
+            .step(0.01)
+            .show(ui, &format!("{id}-alpha"), alpha, &mut self.alpha);
         if before != self.alpha {
             self.update_hex();
             changed = true;
         }
-        let (hex, invalid) = footer.row(60.0).split_top(34.0, 6.0);
-        let (hex, preview) = hex.split_right(48.0, 10.0);
+        let mut hex = footer.take_at_most(Side::Top, 34.0, 6.0);
+        let invalid = footer.take_at_most(Side::Top, 20.0, 0.0);
+        let preview = hex.take_at_most(Side::Right, 48.0, 10.0);
         if TextInput::new("#RRGGBB")
             .show(ui, &format!("{id}-hex"), hex, &mut self.hex)
             .changed
@@ -251,18 +261,23 @@ impl ColorPicker {
             changed |= self.read_hex();
         }
         // A checkerboard behind the preview shows its transparency.
-        let checks = Grid::columns(preview, 6, 0.0).with_cell_height(8.5);
-        for row in 0..4 {
-            for col in 0..6 {
-                let shade = if (row + col) % 2 == 0 {
-                    rgb(0xffffff)
-                } else {
-                    rgb(0xb0b0b0)
-                };
-                panel(ui, checks.cell(row * 6 + col), shade, [0.0; 4], 0.0);
+        let color = self.color();
+        preview.show(ui, |ui, preview| {
+            let mut rest = preview.split_top(34.0, 0.0).0;
+            for row in 0..4 {
+                let (band, below) = rest.split_top(8.5, 0.0);
+                rest = below;
+                for (col, cell) in band.columns(6, 0.0).into_iter().enumerate() {
+                    let shade = if (row + col) % 2 == 0 {
+                        rgb(0xffffff)
+                    } else {
+                        rgb(0xb0b0b0)
+                    };
+                    fill_box(ui, cell, shade, [0.0; 4], 0.0);
+                }
             }
-        }
-        swatch(ui, &format!("{id}-preview"), preview, self.color());
+            super::input::paint_swatch(ui, &format!("{id}-preview"), preview, color);
+        });
         if parse_hex(&self.hex).is_none() {
             Label::new()
                 .size(12.0)
@@ -272,86 +287,92 @@ impl ColorPicker {
         changed
     }
 
-    fn canvas(&mut self, ui: &mut Ui, id: &str, body: Rect) -> bool {
+    fn canvas(&mut self, ui: &mut Ui, id: &str, mut body: Area) -> bool {
         let mut changed = false;
-        let mut rows = Stack::new(body, 12.0);
-        let canvas = rows.row(140.0);
-        let response = ui.interact(&format!("{id}-canvas"), canvas);
-        if response.active {
-            if let Some(pt) = ui.input().pointer {
-                self.saturation = ((pt.x - canvas.x) / canvas.width).clamp(0.0, 1.0);
-                self.value = (1.0 - (pt.y - canvas.y) / canvas.height).clamp(0.0, 1.0);
-                changed = true;
-            }
-        }
-        // A saturation/value field, sampled densely in one mesh.
-        let cells = Grid::columns(canvas, 40, 0.0).with_cell_height(7.0);
-        let mut vertices = Vec::with_capacity(20 * 40 * 6);
-        for row in 0..20 {
-            for col in 0..40 {
-                let cell = cells.cell(row * 40 + col);
-                for (u, v) in [
-                    (0.0, 0.0),
-                    (1.0, 0.0),
-                    (0.0, 1.0),
-                    (0.0, 1.0),
-                    (1.0, 0.0),
-                    (1.0, 1.0),
-                ] {
-                    let c = hsv(
-                        self.hue,
-                        (col as f32 + u) / 40.0,
-                        1.0 - (row as f32 + v) / 20.0,
-                    );
-                    vertices.push([
-                        cell.x + u * cell.width,
-                        cell.y + v * cell.height,
-                        c[0],
-                        c[1],
-                        c[2],
-                        1.0,
-                    ]);
+        let canvas = body.take_at_most(Side::Top, 140.0, 12.0);
+        let (saturation, value, hue) = (self.saturation, self.value, self.hue);
+        let picked = canvas.show(ui, |ui, canvas| {
+            let mut picked = None;
+            let response = ui.interact(&format!("{id}-canvas"), canvas);
+            if response.active {
+                if let Some(pt) = ui.input().pointer {
+                    picked = Some((
+                        ((pt.x - canvas.x) / canvas.width).clamp(0.0, 1.0),
+                        (1.0 - (pt.y - canvas.y) / canvas.height).clamp(0.0, 1.0),
+                    ));
                 }
             }
+            let (saturation, value) = picked.unwrap_or((saturation, value));
+            // A saturation/value field, sampled densely in one mesh.
+            let (cw, ch) = (canvas.width / 40.0, 7.0);
+            let mut vertices = Vec::with_capacity(20 * 40 * 6);
+            for row in 0..20 {
+                for col in 0..40 {
+                    let (x, y) = (canvas.x + col as f32 * cw, canvas.y + row as f32 * ch);
+                    for (u, v) in [
+                        (0.0, 0.0),
+                        (1.0, 0.0),
+                        (0.0, 1.0),
+                        (0.0, 1.0),
+                        (1.0, 0.0),
+                        (1.0, 1.0),
+                    ] {
+                        let c = hsv(
+                            hue,
+                            (col as f32 + u) / 40.0,
+                            1.0 - (row as f32 + v) / 20.0,
+                        );
+                        vertices.push([x + u * cw, y + v * ch, c[0], c[1], c[2], 1.0]);
+                    }
+                }
+            }
+            fill_colored_triangles(ui, &vertices);
+            let at = canvas.inset_by(Insets::new(
+                saturation * canvas.width - 5.0,
+                (1.0 - value) * canvas.height - 5.0,
+                0.0,
+                0.0,
+            ));
+            fill_box(ui, at.split_left(10.0, 0.0).0.split_top(10.0, 0.0).0, [0.0; 4], [1.0; 4], 5.0);
+            picked
+        });
+        if let Some((saturation, value)) = picked {
+            self.saturation = saturation;
+            self.value = value;
+            changed = true;
         }
-        fill_colored_triangles(ui, &vertices);
-        panel(
-            ui,
-            Rect::new(
-                canvas.x + self.saturation * canvas.width - 5.0,
-                canvas.y + (1.0 - self.value) * canvas.height - 5.0,
-                10.0,
-                10.0,
-            ),
-            [0.0; 4],
-            [1.0; 4],
-            5.0,
-        );
-        let (hue, caption) = rows.row(44.0).split_top(24.0, 2.0);
+        let mut hue = body.take_at_most(Side::Top, 44.0, 0.0);
+        let slider = hue.take_at_most(Side::Top, 24.0, 2.0);
+        let caption = hue;
         let before = self.hue;
-        Slider::new(0.0, 1.0)
-            .step(0.001)
-            .show(ui, &format!("{id}-hue"), hue, &mut self.hue);
+        // The slider, and over its track the rainbow and a white thumb.
+        let border = ui.theme.palette.border;
+        slider.show(ui, |ui, rect| {
+            Slider::new(0.0, 1.0)
+                .step(0.001)
+                .paint(ui, &format!("{id}-hue"), rect, &mut self.hue);
+            gradient(
+                ui,
+                rect.center_vertically(10.0),
+                &(0..=6)
+                    .map(|i| hsv(i as f32 / 6.0, 1.0, 1.0))
+                    .collect::<Vec<_>>(),
+            );
+            let travel = (rect.width - 14.0).max(0.0);
+            let thumb = rect
+                .split_left(travel * self.hue, 0.0)
+                .1
+                .split_left(14.0, 0.0)
+                .0
+                .center_vertically(14.0);
+            fill_box(ui, thumb, [1.0; 4], border, 7.0);
+        });
         changed |= before != self.hue;
-        gradient(
-            ui,
-            hue.center_vertically(10.0),
-            &(0..=6)
-                .map(|i| hsv(i as f32 / 6.0, 1.0, 1.0))
-                .collect::<Vec<_>>(),
-        );
-        panel(
-            ui,
-            Rect::new(hue.x + self.hue * hue.width - 7.0, hue.y + 5.0, 14.0, 14.0),
-            [1.0; 4],
-            ui.theme.palette.border,
-            7.0,
-        );
         Label::muted().size(12.0).show(ui, caption, "Hue");
         changed
     }
 
-    fn channels(&mut self, ui: &mut Ui, id: &str, body: Rect) -> bool {
+    fn channels(&mut self, ui: &mut Ui, id: &str, body: Area) -> bool {
         let rgb_mode = self.mode == ColorPickerMode::Rgb;
         let c = self.color();
         let lightness = self.value * (1.0 - self.saturation * 0.5);
@@ -374,9 +395,11 @@ impl ColorPicker {
         } else {
             ["Hue", "Saturation", "Lightness"]
         };
-        let mut rows = Stack::new(body, 12.0);
+        let mut rows = body;
         for i in 0..3 {
-            let (caption, slider) = rows.row(50.0).split_top(22.0, 4.0);
+            let mut row = rows.take_at_most(Side::Top, 50.0, 12.0);
+            let caption = row.take_at_most(Side::Top, 22.0, 4.0);
+            let slider = row;
             Label::muted().size(12.0).weight(500).show(
                 ui,
                 caption,
@@ -478,26 +501,17 @@ impl ColorField {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         value: &mut String,
         state: &mut ColorFieldState,
     ) -> Response {
-        let mut response = Button::new(value)
-            .variant(ButtonVariant::Outline)
-            .show(ui, id, rect);
-        let dot = rect
-            .inset_by(Insets::new(10.0, 0.0, 0.0, 0.0))
-            .split_left(18.0, 0.0)
-            .0;
+        let (area, handle) = with_handle(area);
+        let rect = area.rect();
+        let mut button = Button::new(value).variant(ButtonVariant::Outline);
         if let Some(color) = parse_hex(value) {
-            panel(
-                ui,
-                dot.center_vertically(18.0),
-                color,
-                ui.theme.palette.border,
-                9.0,
-            );
+            button = button.swatch(color);
         }
+        let mut response = button.show(ui, id, area);
         if response.clicked {
             state.open = !state.open;
             state.picker = ColorPicker::new(value);
@@ -506,14 +520,12 @@ impl ColorField {
             return response;
         }
         let (width, height) = Self::SIZE;
-        let area = popup::below(ui, rect, 4.0, width, height);
-        let done = popup::show(ui, area, Layer::OVERLAY, |ui| {
-            let inner = area.inset_by(Insets::new(20.0, 18.0, 20.0, 14.0));
-            if state.picker.show(
-                ui,
-                &format!("{id}-picker"),
-                inner.split_top(ColorPicker::HEIGHT, 0.0).0,
-            ) {
+        let float = popup::float(&handle, crate::Layer::OVERLAY, rect, width, height, Placement::Below, 4.0);
+        let room = float.rect();
+        let done = popup::show(ui, float, |ui, surface| {
+            let mut inner = surface.inset(Insets::new(20.0, 18.0, 20.0, 14.0));
+            let picker = inner.take_at_most(Side::Top, ColorPicker::HEIGHT, 0.0);
+            if state.picker.show(ui, &format!("{id}-picker"), picker) {
                 response.changed |= *value != state.picker.hex;
                 *value = state.picker.hex.clone();
             }
@@ -521,7 +533,7 @@ impl ColorField {
                 .show(
                     ui,
                     &format!("{id}-done"),
-                    inner.align(
+                    inner.place_at_most(
                         90.0,
                         32.0,
                         crate::HorizontalAlignment::Right,
@@ -530,7 +542,7 @@ impl ColorField {
                 )
                 .clicked
         });
-        if done || popup::dismissed(ui, &[area, rect]) {
+        if done || popup::dismissed(ui, &[room, rect]) {
             state.open = false;
         }
         response

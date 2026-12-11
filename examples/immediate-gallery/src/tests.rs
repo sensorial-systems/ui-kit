@@ -30,17 +30,26 @@ fn find(g: &mut Gallery, text: &str) -> Rect {
             .find(|c| c.text == text && c.rect.y >= 0.0 && c.rect.bottom() <= H)
             .map(|c| c.rect)
     };
-    let commands = render(g);
-    if let Some(rect) = visible(&commands) {
+    if let Some(rect) = visible(&render(g)) {
         return rect;
     }
-    let rect = commands
-        .iter()
-        .rev()
-        .find(|c| c.text == text)
-        .unwrap_or_else(|| panic!("missing control {text}"))
-        .rect;
-    g.scroll_by(rect.y - 300.0);
+    // What's scrolled out of the window isn't drawn: look for it screen by
+    // screen down the page -- the last on the page, as the last drawn is
+    // on a screen -- then bring it 300 down the window.
+    g.scroll = 0.0;
+    let mut last = None;
+    loop {
+        if let Some(rect) = visible(&render(g)) {
+            last = Some(rect.y + g.scroll);
+        }
+        if g.scroll + H >= g.content_height {
+            break;
+        }
+        g.scroll_by(H * 0.5);
+    }
+    let y = last.unwrap_or_else(|| panic!("missing control {text}"));
+    g.scroll = 0.0;
+    g.scroll_by(y - 300.0);
     visible(&render(g)).unwrap_or_else(|| panic!("control {text} not visible"))
 }
 

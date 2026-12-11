@@ -138,7 +138,7 @@ impl Label {
         let height = self.height(ui, text, area.width());
         match area.take(Side::Top, height, gap) {
             Some(place) => {
-                self.show(ui, place.rect(), text);
+                self.show(ui, place, text);
                 true
             }
             None => false,
@@ -149,7 +149,15 @@ impl Label {
     /// and at most `most`, the last ending in an ellipsis where the text is
     /// cut: text in a box of fixed size that never runs past it. The lines
     /// sit in the middle of `rect`, as one wrapped label would.
-    pub fn show_clamped(&self, ui: &mut Ui, rect: Rect, text: &str, most: usize) {
+    pub fn show_clamped(&self, ui: &mut Ui, area: Area, text: &str, most: usize) {
+        if !super::in_view(&area) {
+            return;
+        }
+        area.show(ui, |ui, rect| self.paint_clamped(ui, rect, text, most));
+    }
+
+    /// [`Label::show_clamped`] in `rect`, inside the area being drawn.
+    pub(crate) fn paint_clamped(&self, ui: &mut Ui, rect: Rect, text: &str, most: usize) {
         let style = self.style(ui);
         let line = self.size * style.line_height.unwrap_or(LINE_HEIGHT);
         let room = ((rect.height + 0.5) / line).floor().max(1.0) as usize;
@@ -157,7 +165,7 @@ impl Label {
         let mut lines = ui.wrap_lines(text, &style, rect.width.max(1.0));
         // Text that fits is drawn as it always is, as one label.
         if lines.len() <= fit {
-            self.overflow(TextOverflow::Wrap).show(ui, rect, text);
+            self.overflow(TextOverflow::Wrap).paint(ui, rect, text);
             return;
         }
         let rest = lines.split_off(fit - 1).join(" ");
@@ -167,12 +175,22 @@ impl Label {
         let mut rows = rect.split_top((rect.height - block).max(0.0) * 0.5, 0.0).1;
         for text in &lines {
             let (at, rest) = rows.split_top(line, 0.0);
-            single.show(ui, at, text);
+            single.paint(ui, at, text);
             rows = rest;
         }
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect, text: &str) {
+    /// Draws `text` in `area`, held inside it.
+    pub fn show(&self, ui: &mut Ui, area: Area, text: &str) {
+        if !super::in_view(&area) {
+            return;
+        }
+        area.show(ui, |ui, rect| self.paint(ui, rect, text));
+    }
+
+    /// Draws `text` at `rect`, inside the area being drawn: for a
+    /// component's own text, where the area is already held.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, text: &str) {
         let style = self.style(ui);
         ui.with_style(style, |ui| ui.label(rect, text));
     }

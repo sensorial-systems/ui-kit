@@ -1,5 +1,5 @@
 //! A kanban board: cards in columns, moved by dragging.
-use super::card::panel;
+use super::card::fill_box;
 use super::feedback::Badge;
 use super::side_scroll::SideScroll;
 use super::theme::{is_dark, on, with_alpha};
@@ -214,9 +214,9 @@ impl<'a> PipelineBoard<'a> {
                 let hovered = target == Some(c);
                 let count = cards.iter().filter(|card| card.column == c).count();
                 if hovered {
-                    panel(ui, *area, with_alpha(p.accent, 0.08), p.accent, 8.0);
+                    fill_box(ui, *area, with_alpha(p.accent, 0.08), p.accent, 8.0);
                 } else {
-                    panel(
+                    fill_box(
                         ui,
                         *area,
                         p.raised,
@@ -234,12 +234,12 @@ impl<'a> PipelineBoard<'a> {
                 let count_text = count.to_string();
                 let (title, count_rect) =
                     heading.split_right(badge.width(ui, &count_text).max(24.0), 6.0);
-                Label::new().size(13.0).weight(600).ellipsis().show(
+                Label::new().size(13.0).weight(600).ellipsis().paint(
                     ui,
                     title.inset_by(Insets::symmetric(2.0, 0.0)),
                     &column.label,
                 );
-                badge.show(ui, count_rect.center_vertically(20.0), &count_text);
+                badge.paint(ui, count_rect.center_vertically(20.0), &count_text);
 
                 let mut rows = Stack::new(list, GAP);
                 for (index, card) in cards
@@ -275,14 +275,14 @@ impl<'a> PipelineBoard<'a> {
                     }
                     if lifted {
                         // Where the card is lifted from: an outline of it.
-                        panel(
+                        fill_box(
                             ui,
                             slot,
                             with_alpha(p.accent, 0.04),
                             with_alpha(p.accent, 0.4),
                             8.0,
                         );
-                        Label::muted().size(13.0).show(
+                        Label::muted().size(13.0).paint(
                             ui,
                             slot.inset(8.0).split_top(40.0, 0.0).0,
                             &card.title,
@@ -298,7 +298,7 @@ impl<'a> PipelineBoard<'a> {
                 let incoming = moving.iter().filter(|i| cards[**i].column != c).count();
                 if hovered && incoming > 0 {
                     let slot = rows.row(CARD);
-                    panel(ui, slot, with_alpha(p.accent, 0.12), p.accent, 8.0);
+                    fill_box(ui, slot, with_alpha(p.accent, 0.12), p.accent, 8.0);
                     let text = if incoming == 1 {
                         "Move here".to_string()
                     } else {
@@ -309,7 +309,7 @@ impl<'a> PipelineBoard<'a> {
                         .weight(600)
                         .color(p.accent)
                         .align(TextAlign::Center)
-                        .show(ui, slot, &text);
+                        .paint(ui, slot, &text);
                 }
             }
         });
@@ -318,7 +318,7 @@ impl<'a> PipelineBoard<'a> {
             // A drag on the board between the cards scrolls it, as a
             // finger would; the cards took their presses first.
             let held = state.drag.is_some();
-            state.scroll.finish(ui, id, room, bar.rect(), content, held);
+            state.scroll.finish(ui, id, &view, bar, content, held);
         }
 
         // The card follows the pointer above everything else.
@@ -331,8 +331,9 @@ impl<'a> PipelineBoard<'a> {
                     slot.width,
                     slot.height,
                 );
-                ui.scoped(|ui| {
-                    ui.clip = None;
+                // Over the board, and held inside it: a card is dropped on
+                // a column, so there's nowhere past the board to take it.
+                view.canvas(ui, |ui, _| {
                     ui.with_layer(Layer::OVERLAY, |ui| {
                         let shadow = if is_dark(&p) {
                             [0.0, 0.0, 0.0, 0.4]
@@ -340,10 +341,7 @@ impl<'a> PipelineBoard<'a> {
                             [0.06, 0.09, 0.18, 0.18]
                         };
                         ui.shadow_box(
-                            Rect {
-                                y: floating.y + 6.0,
-                                ..floating
-                            },
+                            floating.inset_by(Insets::new(0.0, 6.0, 0.0, -6.0)),
                             8.0,
                             16.0,
                             shadow,
@@ -359,13 +357,13 @@ impl<'a> PipelineBoard<'a> {
                                 width,
                                 22.0,
                             );
-                            super::card::panel(ui, chip, p.accent, [0.0; 4], 11.0);
+                            super::card::fill_box(ui, chip, p.accent, [0.0; 4], 11.0);
                             Label::new()
                                 .size(12.0)
                                 .weight(700)
                                 .color(on(p.accent))
                                 .align(TextAlign::Center)
-                                .show(ui, chip, &text);
+                                .paint(ui, chip, &text);
                         }
                     });
                 });
@@ -390,7 +388,7 @@ impl<'a> PipelineBoard<'a> {
 
 fn draw_card(ui: &mut Ui, rect: Rect, card: &PipelineCard, selected: bool) {
     let p = ui.theme.palette;
-    panel(
+    fill_box(
         ui,
         rect,
         p.surface,
@@ -400,12 +398,12 @@ fn draw_card(ui: &mut Ui, rect: Rect, card: &PipelineCard, selected: bool) {
     let mut text = rect.inset(8.0);
     if let Some(color) = card.color {
         let (stripe, rest) = text.split_left(3.0, 8.0);
-        panel(ui, stripe, color, [0.0; 4], 1.5);
+        fill_box(ui, stripe, color, [0.0; 4], 1.5);
         text = rest;
     }
     // A card is as tall as the others, so its title is cut to the two
     // lines it has room for rather than run past it.
-    Label::new().size(13.0).weight(500).show_clamped(
+    Label::new().size(13.0).weight(500).paint_clamped(
         ui,
         text.split_top(40.0, 0.0).0,
         &card.title,

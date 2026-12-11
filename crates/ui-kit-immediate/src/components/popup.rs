@@ -1,48 +1,46 @@
-//! Placing and drawing things that float over the page.
-use super::card::popup_surface;
-use crate::{Key, Layer, Ui};
+//! Drawing things that float over the page, in room [`Area::float`] gave.
+use super::card::paint_popup_surface;
+use crate::{Area, Insets, Key, Layer, Placement, Ui};
 use ui_kit_core::Rect;
 
 /// How far a popup keeps from the viewport's edges.
 pub const MARGIN: f32 = 12.0;
 
-/// The area popups have to stay inside: the input's viewport, or unbounded.
-pub fn viewport(ui: &Ui) -> Rect {
-    ui.input()
-        .viewport
-        .unwrap_or(Rect::new(0.0, 0.0, f32::MAX / 4.0, f32::MAX / 4.0))
-}
+/// The room round a popup's surface its shadow falls in, inside the area
+/// the popup is given.
+pub const SHADOW: Insets = Insets::new(6.0, 2.0, 6.0, 10.0);
 
-/// `rect` moved to stay inside `viewport`, keeping its size.
-pub fn keep_inside(rect: Rect, viewport: Rect) -> Rect {
-    let area = viewport.inset(MARGIN);
-    Rect {
-        x: rect.x.min(area.right() - rect.width).max(area.x),
-        y: rect.y.min(area.bottom() - rect.height).max(area.y),
-        ..rect
-    }
-}
-
-/// Where a popup `width` × `height` opens under `control`, `gap` below it,
-/// moved to stay inside the viewport.
-pub fn below(ui: &Ui, control: Rect, gap: f32, width: f32, height: f32) -> Rect {
-    keep_inside(
-        Rect::new(control.x, control.bottom() + gap, width, height),
-        viewport(ui),
+/// Room floated for a popup whose surface is `width` by `height`, `gap`
+/// from `anchor` on `placement`'s side: as much again as its shadow takes.
+pub(crate) fn float(
+    handle: &Area,
+    layer: Layer,
+    anchor: Rect,
+    width: f32,
+    height: f32,
+    placement: Placement,
+    gap: f32,
+) -> Area {
+    handle.float_on(
+        layer,
+        anchor,
+        width + SHADOW.horizontal(),
+        height + SHADOW.vertical(),
+        placement,
+        gap,
     )
 }
 
-/// Draw `body` as a popup in `rect`: over everything on `layer`, unclipped,
-/// on a surface, taking the pointer from what is under it.
-pub fn show<R>(ui: &mut Ui, rect: Rect, layer: Layer, body: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scoped(|ui| {
-        ui.clip = None;
-        ui.with_layer(layer, |ui| {
-            ui.reserve(layer, rect);
-            popup_surface(ui, rect, 12.0);
-            body(ui)
-        })
-    })
+/// Draw a popup in `area` -- room [`Area::float`] gave, over the page on
+/// its layer -- on a surface inside its shadow, taking the pointer from what
+/// is under it; `body` is given the surface, to cut what's on it from.
+pub fn show<R>(ui: &mut Ui, area: Area, body: impl FnOnce(&mut Ui, Area) -> R) -> R {
+    let surface = area.rect().inset_by(SHADOW);
+    area.canvas(ui, |ui, rect| {
+        ui.reserve(ui.layer(), rect);
+        paint_popup_surface(ui, surface, 12.0);
+    });
+    body(ui, area.inset(SHADOW))
 }
 
 /// Whether the pointer was pressed outside all of `areas`, or Escape was

@@ -1,8 +1,8 @@
-use super::card::panel;
+use super::card::fill_box;
 use super::theme::{INFO, SUCCESS, WARNING};
 use super::Label;
 use crate::vector::{center, fill_triangles, polyline};
-use crate::{Flex, Size, Strip, Ui};
+use crate::{Area, Flex, Size, Strip, Ui};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
 
 /// A thin trend line through values, scaled to fill its rect.
@@ -36,7 +36,12 @@ impl Sparkline {
         self
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect, values: &[f32]) {
+    pub fn show(&self, ui: &mut Ui, area: Area, values: &[f32]) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, values))
+    }
+
+    /// [`Sparkline::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, values: &[f32]) {
         if values.len() < 2 {
             return;
         }
@@ -107,7 +112,12 @@ impl<'a> PieChart<'a> {
     }
 
     /// Draw the chart as large as fits in `rect`, centred.
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
+    pub fn show(&self, ui: &mut Ui, area: Area) {
+        area.show(ui, |ui, rect| self.paint(ui, rect))
+    }
+
+    /// [`PieChart::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect) {
         let middle = center(rect);
         let radius = rect.width.min(rect.height) * 0.5;
         let total: f32 = self.slices.iter().map(|s| s.value.max(0.0)).sum();
@@ -139,27 +149,26 @@ impl<'a> PieChart<'a> {
         }
         if let (true, Some(text)) = (self.donut, self.center) {
             // Centred both ways on the middle of the ring.
-            let hole = Rect::new(middle.x, middle.y, 0.0, 0.0);
             let size = (radius * 0.45).clamp(12.0, 28.0);
             Label::new()
                 .size(size)
                 .weight(600)
                 .align(TextAlign::Center)
-                .show(
+                .paint(
                     ui,
-                    Rect::new(
-                        hole.x - radius * 0.6,
-                        hole.y - size * 0.75,
-                        radius * 1.2,
-                        size * 1.5,
-                    ),
+                    rect.centered(radius * 1.2, size * 1.5),
                     text,
                 );
         }
     }
 
     /// Draw a legend of the slices, a dot and label for each, left to right.
-    pub fn legend(&self, ui: &mut Ui, rect: Rect) {
+    pub fn legend(&self, ui: &mut Ui, area: Area) {
+        area.show(ui, |ui, rect| self.paint_legend(ui, rect))
+    }
+
+    /// [`PieChart::legend`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint_legend(&self, ui: &mut Ui, rect: Rect) {
         let mut row = Strip::row(rect, 16.0);
         for slice in self.slices {
             let label = Label::muted().size(13.0);
@@ -168,8 +177,8 @@ impl<'a> PieChart<'a> {
                 break;
             };
             let (dot, text) = item.split_left(8.0, 6.0);
-            panel(ui, dot.center_vertically(8.0), slice.color, [0.0; 4], 4.0);
-            label.show(ui, text, &slice.label);
+            fill_box(ui, dot.center_vertically(8.0), slice.color, [0.0; 4], 4.0);
+            label.paint(ui, text, &slice.label);
         }
     }
 }
@@ -267,7 +276,12 @@ impl<'a> StackedBarChart<'a> {
         }
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
+    pub fn show(&self, ui: &mut Ui, area: Area) {
+        area.show(ui, |ui, rect| self.paint(ui, rect))
+    }
+
+    /// [`StackedBarChart::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect) {
         let color = |j: usize| self.colors[j % self.colors.len().max(1)];
         match self.orientation {
             ChartOrientation::Horizontal => {
@@ -279,10 +293,10 @@ impl<'a> StackedBarChart<'a> {
                     Label::new()
                         .size(13.0)
                         .weight(500)
-                        .show(ui, label, &group.label);
+                        .paint(ui, label, &group.label);
                     let sizes: Vec<Size> = group.values.iter().map(|v| Size::Fill(*v)).collect();
                     for (j, segment) in Flex::row(0.0).place(bar, &sizes).into_iter().enumerate() {
-                        panel(ui, segment, color(j), [0.0; 4], 0.0);
+                        fill_box(ui, segment, color(j), [0.0; 4], 0.0);
                     }
                 }
             }
@@ -304,7 +318,7 @@ impl<'a> StackedBarChart<'a> {
                     let (stack, year) = columns.leading(thickness).split_bottom(24.0, 6.0);
                     let mut stack = Strip::column(stack, 0.0);
                     for (j, value) in group.values.iter().enumerate() {
-                        panel(
+                        fill_box(
                             ui,
                             stack.trailing(value * self.unit),
                             color(j),
@@ -315,7 +329,7 @@ impl<'a> StackedBarChart<'a> {
                     Label::muted()
                         .size(12.0)
                         .align(TextAlign::Center)
-                        .show(ui, year, &group.label);
+                        .paint(ui, year, &group.label);
                 }
             }
         }
@@ -372,7 +386,12 @@ impl Gauge {
 
     /// Draw the ring as large as fits in `rect`, with `value` in its middle
     /// and `caption` under the value.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, value: &str, caption: &str) {
+    pub fn show(&self, ui: &mut Ui, area: Area, value: &str, caption: &str) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, value, caption))
+    }
+
+    /// [`Gauge::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, value: &str, caption: &str) {
         let p = ui.theme.palette;
         let middle = center(rect);
         let radius = rect.width.min(rect.height) * 0.5 - 1.0;
@@ -407,22 +426,21 @@ impl Gauge {
         }
         let inner = radius - self.thickness;
         let size = (inner * 0.5).clamp(12.0, 26.0);
-        Label::heading(size).align(TextAlign::Center).show(
+        Label::heading(size).align(TextAlign::Center).paint(
             ui,
-            Rect::new(
-                middle.x - inner,
-                middle.y - size * 0.9,
-                inner * 2.0,
-                size * 1.4,
-            ),
+            rect.centered(inner * 2.0, size * 1.8).split_top(size * 1.4, 0.0).0,
             value,
         );
         Label::muted()
             .size((size * 0.5).clamp(10.0, 13.0))
             .align(TextAlign::Center)
-            .show(
+            .paint(
                 ui,
-                Rect::new(middle.x - inner, middle.y + size * 0.5, inner * 2.0, 18.0),
+                rect.split_top(rect.height * 0.5 + size * 0.5, 0.0)
+                    .1
+                    .center_horizontally(inner * 2.0)
+                    .split_top(18.0, 0.0)
+                    .0,
                 caption,
             );
     }
@@ -539,8 +557,8 @@ impl AreaChart {
     }
 
     /// Draw a [`TimeSeries`] over the time it holds.
-    pub fn show_series(&self, ui: &mut Ui, rect: Rect, series: &TimeSeries) {
-        self.window(series.capacity()).show(ui, rect, series.values());
+    pub fn show_series(&self, ui: &mut Ui, area: Area, series: &TimeSeries) {
+        self.window(series.capacity()).show(ui, area, series.values());
     }
 
     /// The vertical extent the chart shows for `values`.
@@ -561,10 +579,15 @@ impl AreaChart {
         }
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect, values: &[f32]) {
+    pub fn show(&self, ui: &mut Ui, area: Area, values: &[f32]) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, values))
+    }
+
+    /// [`AreaChart::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, values: &[f32]) {
         let p = ui.theme.palette;
         if let Some(fill) = self.background {
-            panel(ui, rect, fill, [0.0; 4], 4.0);
+            fill_box(ui, rect, fill, [0.0; 4], 4.0);
         }
         let guide = super::theme::with_alpha(p.border, 0.7);
         if self.guides > 0 {
@@ -834,7 +857,12 @@ impl<'a> BarChart<'a> {
         n * self.row_height() + (n - 1.0).max(0.0) * self.gap
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
+    pub fn show(&self, ui: &mut Ui, area: Area) {
+        area.show(ui, |ui, rect| self.paint(ui, rect))
+    }
+
+    /// [`BarChart::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect) {
         let p = ui.theme.palette;
         let max = self
             .max
@@ -848,21 +876,21 @@ impl<'a> BarChart<'a> {
             Label::new()
                 .size(13.0)
                 .weight(500)
-                .show(ui, label, &bar.label);
+                .paint(ui, label, &bar.label);
             let track = track.center_vertically(self.thickness);
             let radius = self.thickness * 0.5;
-            panel(ui, track, p.raised, [0.0; 4], radius);
+            fill_box(ui, track, p.raised, [0.0; 4], radius);
             let floor = if bar.value > 0.0 { self.thickness } else { 0.0 };
             let width = (track.width * (bar.value / max).clamp(0.0, 1.0)).max(floor);
             let color = bar.color.unwrap_or_else(|| SERIES[i % SERIES.len()]);
             if width > 0.0 {
-                panel(ui, Rect { width, ..track }, color, [0.0; 4], radius);
+                fill_box(ui, track.split_left(width, 0.0).0, color, [0.0; 4], radius);
             }
             Label::muted()
                 .size(12.0)
                 .weight(500)
                 .align(TextAlign::Right)
-                .show(ui, caption, &bar.caption);
+                .paint(ui, caption, &bar.caption);
         }
     }
 }
@@ -899,7 +927,12 @@ impl SlotLane {
     }
 
     /// Draw the lane across `rect`; `time` drives the pulse.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, time: f32) {
+    pub fn show(&self, ui: &mut Ui, area: Area, time: f32) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, time))
+    }
+
+    /// [`SlotLane::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, time: f32) {
         let p = ui.theme.palette;
         let color = self.color.unwrap_or(p.accent);
         let slot_width = 34.0;
@@ -911,7 +944,7 @@ impl SlotLane {
             let slot = slot.center_vertically(Self::HEIGHT);
             if i < self.running {
                 let pulse = 0.85 + 0.15 * (time * 3.0 + i as f32).sin();
-                panel(
+                fill_box(
                     ui,
                     slot,
                     super::theme::with_alpha(color, pulse),
@@ -920,7 +953,7 @@ impl SlotLane {
                 );
                 crate::icon::Icon::Zap.paint(ui, slot.centered(14.0, 14.0), [1.0, 1.0, 1.0, 0.95]);
             } else {
-                panel(ui, slot, p.raised, p.border, 6.0);
+                fill_box(ui, slot, p.raised, p.border, 6.0);
             }
         }
         if self.queued > 0 {
@@ -929,7 +962,7 @@ impl SlotLane {
             let badge = super::feedback::Badge::new(super::feedback::StatusVariant::Warning);
             let width = badge.width(ui, &text);
             if let Some(cell) = row.leading_if_room(width, 0.0) {
-                badge.show(ui, cell.center_vertically(22.0), &text);
+                badge.paint(ui, cell.center_vertically(22.0), &text);
             }
         }
     }
@@ -980,7 +1013,10 @@ mod tests {
         let mut ui = Ui::default();
         ui.begin(crate::Input::default());
         let rect = Rect::new(0.0, 0.0, 100.0, 20.0);
-        AreaChart::new().guides(0).window(11).show(&mut ui, rect, &[1.0, 2.0]);
+        AreaChart::new()
+            .guides(0)
+            .window(11)
+            .show(&mut ui, Area::root(rect), &[1.0, 2.0]);
         // Two values of a window of eleven: the last tenth of the width.
         let left = ui.commands.iter().map(|c| c.rect.x).fold(f32::INFINITY, f32::min);
         assert!((left - 90.0).abs() < 1.0, "{left}");

@@ -1,5 +1,5 @@
 use super::theme::is_dark;
-use crate::Ui;
+use crate::{Area, Insets, Ui};
 use ui_kit_core::{Color, Material, Rect, Style};
 
 /// A frosted card: a translucent, blurred surface with a soft shadow.
@@ -34,7 +34,21 @@ impl Card {
         self
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
+    /// The room round a card's surface its shadow falls in: a card given
+    /// an area draws its shadow there and its surface inside this.
+    pub const SHADOW: Insets = Insets::new(8.0, 5.0, 8.0, 11.0);
+
+    /// Draws the card in `area`, its shadow round the edge ([`Card::SHADOW`])
+    /// and its surface inside that, and gives back the surface, to cut what's
+    /// on the card from.
+    pub fn show(&self, ui: &mut Ui, area: Area) -> Area {
+        let surface = area.rect().inset_by(Self::SHADOW);
+        area.canvas(ui, |ui, _| self.paint(ui, surface));
+        area.inset(Self::SHADOW)
+    }
+
+    /// The card at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect) {
         let p = ui.theme.palette;
         let dark = is_dark(&p);
         let shadow: Color = if dark {
@@ -43,10 +57,7 @@ impl Card {
             [0.06, 0.09, 0.18, 0.05]
         };
         ui.shadow_box(
-            Rect {
-                y: rect.y + 3.0,
-                ..rect
-            },
+            rect.inset_by(Insets::new(0.0, 3.0, 0.0, -3.0)),
             self.radius,
             8.0,
             shadow,
@@ -73,8 +84,14 @@ impl Card {
     }
 }
 
-/// A plain rounded box: `fill`, with a border in `stroke` unless it is transparent.
-pub fn panel(ui: &mut Ui, rect: Rect, fill: Color, stroke: Color, radius: f32) {
+/// A plain rounded box filling `area`: `fill`, with a border in `stroke`
+/// unless it is transparent. A backdrop: what's on it is cut from `area`.
+pub fn panel(ui: &mut Ui, area: &Area, fill: Color, stroke: Color, radius: f32) {
+    area.canvas(ui, |ui, rect| fill_box(ui, rect, fill, stroke, radius));
+}
+
+/// [`panel`] at `rect`, inside the area being drawn: a mark.
+pub(crate) fn fill_box(ui: &mut Ui, rect: Rect, fill: Color, stroke: Color, radius: f32) {
     let style = Style {
         fill,
         stroke,
@@ -85,8 +102,14 @@ pub fn panel(ui: &mut Ui, rect: Rect, fill: Color, stroke: Color, radius: f32) {
     ui.with_style(style, |ui| ui.panel(rect));
 }
 
-/// A popup's surface: a card-coloured box with a border and shadow.
-pub fn popup_surface(ui: &mut Ui, rect: Rect, radius: f32) {
+/// A popup's surface, filling `area`: a card-coloured box with a border,
+/// and its shadow inside the area's edge.
+pub fn popup_surface(ui: &mut Ui, area: &Area, radius: f32) {
+    area.canvas(ui, |ui, rect| paint_popup_surface(ui, rect, radius));
+}
+
+/// [`popup_surface`] at `rect`, inside the area being drawn: a mark.
+pub(crate) fn paint_popup_surface(ui: &mut Ui, rect: Rect, radius: f32) {
     let p = ui.theme.palette;
     let shadow = if is_dark(&p) {
         [0.0, 0.0, 0.0, 0.25]
@@ -94,13 +117,10 @@ pub fn popup_surface(ui: &mut Ui, rect: Rect, radius: f32) {
         [0.06, 0.09, 0.18, 0.06]
     };
     ui.shadow_box(
-        Rect {
-            y: rect.y + 3.0,
-            ..rect
-        },
+        rect.inset_by(Insets::new(0.0, 3.0, 0.0, -3.0)),
         radius,
         8.0,
         shadow,
     );
-    panel(ui, rect, p.surface, p.border, radius);
+    fill_box(ui, rect, p.surface, p.border, radius);
 }

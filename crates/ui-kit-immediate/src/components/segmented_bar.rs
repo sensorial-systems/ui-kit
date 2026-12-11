@@ -1,8 +1,8 @@
 //! A quantity split into named parts, drawn end to end across one track.
-use super::card::panel;
+use super::card::fill_box;
 use super::theme::with_alpha;
 use super::Label;
-use crate::{Strip, Ui};
+use crate::{Area, Insets, Side, Ui};
 use ui_kit_core::{Color, Rect};
 
 /// One named part of a [`SegmentedBar`].
@@ -74,36 +74,41 @@ impl<'a> SegmentedBar<'a> {
         (self.total - self.segments.iter().map(|s| s.value.max(0.0)).sum::<f32>()).max(0.0)
     }
 
-    /// Where each segment lands across `rect`, in order, skipping empty ones.
-    pub fn layout(&self, rect: Rect) -> Vec<(Rect, &'a BarSegment)> {
+    /// Where each segment lands across `area`, in order, skipping empty ones.
+    pub fn layout(&self, area: &Area) -> Vec<(Rect, &'a BarSegment)> {
+        self.spans(area.rect())
+    }
+
+    fn spans(&self, rect: Rect) -> Vec<(Rect, &'a BarSegment)> {
         let mut placed = Vec::with_capacity(self.segments.len());
         if self.total <= 0.0 || rect.width <= 0.0 {
             return placed;
         }
-        let mut cursor = rect.x;
+        let mut rest = rect;
         for segment in self.segments {
             if segment.value <= 0.0 {
                 continue;
             }
             let span = (rect.width * (segment.value / self.total)).max(1.0);
-            let end = (cursor + span).min(rect.right());
-            if end <= cursor {
+            if rest.width <= 0.0 {
                 continue;
             }
-            placed.push((
-                Rect::new(cursor, rect.y, end - cursor, rect.height),
-                segment,
-            ));
-            cursor = end;
+            let (piece, after) = rest.split_left(span, 0.0);
+            placed.push((piece, segment));
+            rest = after;
         }
         placed
     }
 
-    /// Draw the bar in `rect`. Each segment shows its hint as a tooltip.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect) {
+    /// Draw the bar in `area`. Each segment shows its hint as a tooltip.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area) {
+        area.show(ui, |ui, rect| self.paint(ui, id, rect));
+    }
+
+    fn paint(&self, ui: &mut Ui, id: &str, rect: Rect) {
         let p = ui.theme.palette;
-        panel(ui, rect, p.raised, [0.0; 4], self.radius);
-        let placed = self.layout(rect);
+        fill_box(ui, rect, p.raised, [0.0; 4], self.radius);
+        let placed = self.spans(rect);
         let count = placed.len();
         for (index, (area, segment)) in placed.into_iter().enumerate() {
             let segment_id = format!("{id}.{index}");
@@ -122,20 +127,13 @@ impl<'a> SegmentedBar<'a> {
             // of track through its corners; overdraw it square first.
             if (first || last) && !(first && last) {
                 let square = if first {
-                    Rect {
-                        x: area.x + self.radius,
-                        width: (area.width - self.radius).max(0.0),
-                        ..area
-                    }
+                    area.inset_by(Insets::new(self.radius, 0.0, 0.0, 0.0))
                 } else {
-                    Rect {
-                        width: (area.width - self.radius).max(0.0),
-                        ..area
-                    }
+                    area.inset_by(Insets::new(0.0, 0.0, self.radius, 0.0))
                 };
-                panel(ui, square, color, [0.0; 4], 0.0);
+                fill_box(ui, square, color, [0.0; 4], 0.0);
             }
-            panel(ui, area, color, [0.0; 4], radius);
+            fill_box(ui, area, color, [0.0; 4], radius);
             if !segment.hint.is_empty() {
                 ui.tooltip(&segment_id, &segment.hint);
             }
@@ -144,10 +142,10 @@ impl<'a> SegmentedBar<'a> {
 
     /// A swatch and a figure for each segment, and for what is left, across
     /// `rect`. `format` turns a value into the text shown beside its label.
-    pub fn legend(&self, ui: &mut Ui, rect: Rect, format: impl Fn(f32) -> String) {
+    pub fn legend(&self, ui: &mut Ui, area: Area, format: impl Fn(f32) -> String) {
         let p = ui.theme.palette;
         let label = Label::muted().size(12.0);
-        let mut row = Strip::row(rect, 14.0);
+        let mut row = area;
         let mut entries: Vec<(Color, String)> = self
             .segments
             .iter()
@@ -161,12 +159,14 @@ impl<'a> SegmentedBar<'a> {
         }
         for (color, text) in entries {
             let width = 14.0 + label.width(ui, &text);
-            let Some(item) = row.leading_if_room(width, 0.0) else {
+            let Some(mut item) = row.take(Side::Left, width, 14.0) else {
                 break;
             };
-            let (dot, caption) = item.split_left(8.0, 6.0);
-            panel(ui, dot.center_vertically(8.0), color, p.border, 2.0);
-            label.show(ui, caption, &text);
+            let dot = item.take_at_most(Side::Left, 8.0, 6.0);
+            dot.show(ui, |ui, dot| {
+                fill_box(ui, dot.center_vertically(8.0), color, p.border, 2.0)
+            });
+            label.show(ui, item, &text);
         }
     }
 }
@@ -187,7 +187,7 @@ mod tests {
     fn segments_tile_the_track_in_order_and_skip_empty_ones() {
         let segments = segments();
         let bar = SegmentedBar::new(&segments, 100.0);
-        let placed = bar.layout(Rect::new(0.0, 0.0, 200.0, 8.0));
+        let placed = bar.layout(&Area::root(Rect::new(0.0, 0.0, 200.0, 8.0)));
         assert_eq!(placed.len(), 2);
         assert_eq!(placed[0].0, Rect::new(0.0, 0.0, 40.0, 8.0));
         assert_eq!(placed[1].0, Rect::new(40.0, 0.0, 140.0, 8.0));
@@ -198,7 +198,7 @@ mod tests {
     fn a_sliver_still_gets_a_pixel() {
         let tiny = [BarSegment::new("Leak", 0.001, [1.0; 4])];
         let bar = SegmentedBar::new(&tiny, 100.0);
-        let placed = bar.layout(Rect::new(0.0, 0.0, 200.0, 8.0));
+        let placed = bar.layout(&Area::root(Rect::new(0.0, 0.0, 200.0, 8.0)));
         assert_eq!(placed[0].0.width, 1.0);
     }
 }

@@ -1,14 +1,16 @@
 //! Node-and-edge graphs: a pipeline flow, a hub-and-spoke network and an
 //! editable hierarchy, sharing a pannable, zoomable camera.
 use super::button::{Button, ButtonVariant};
-use super::card::panel;
+use super::card::fill_box;
 use super::input::TextInput;
 use super::side_scroll::SideScroll;
 use super::theme::{on, with_alpha, INFO};
 use super::Label;
 use crate::icon::Icon;
+use super::{in_view, seen_at};
+use crate::layout::{HorizontalAlignment, VerticalAlignment};
 use crate::vector::{center, fill_triangles, line};
-use crate::{Area, Flex, Justify, Size, Strip, Ui};
+use crate::{Area, Insets, Side, Ui};
 use std::collections::HashMap;
 use ui_kit_core::graph::{circle_connection, network_layout, NetworkNode};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
@@ -35,11 +37,12 @@ impl GraphCamera {
     /// How wide the zoom buttons are together.
     pub const CONTROLS_WIDTH: f32 = 128.0;
 
-    /// Zoom out, zoom in and fit buttons, right-aligned in `rect`.
-    pub fn controls(&mut self, ui: &mut Ui, id: &str, rect: Rect) {
-        let buttons = Flex::row(4.0)
-            .justify(Justify::End)
-            .place(rect, &[Size::Fixed(40.0); 3]);
+    /// Zoom out, zoom in and fit buttons, right-aligned in `area`.
+    pub fn controls(&mut self, ui: &mut Ui, id: &str, mut area: Area) {
+        let mut buttons: Vec<Area> = (0..3)
+            .map(|_| area.take_at_most(Side::Right, 40.0, 4.0))
+            .collect();
+        buttons.reverse();
         for (i, button) in buttons.into_iter().enumerate() {
             let control = match i {
                 0 => Button::icon_only(Icon::Minus),
@@ -150,7 +153,7 @@ pub fn animated_line(ui: &mut Ui, a: Point, b: Point, color: Color, time: f32) {
     let offset = (time * 28.0).rem_euclid(18.0);
     for i in 0..(length / 18.0).ceil() as usize {
         let f = ((i as f32 * 18.0 + offset) / length).min(1.0);
-        panel(
+        fill_box(
             ui,
             Rect::new(
                 a.x + (b.x - a.x) * f - 1.5,
@@ -209,21 +212,20 @@ impl GraphNode {
         self
     }
 
-    /// The node's outline for a `rect`-sized slot: a circle is as tall as the
-    /// slot plus half its height again, centred on it.
-    pub fn outline(&self, rect: Rect) -> Rect {
+    /// The room the node takes for a label `width` × `height`: a circle
+    /// is as tall as the label plus half its height again, and as wide; a
+    /// diamond's points reach 16 above and below the label.
+    pub fn outline(&self, width: f32, height: f32) -> (f32, f32) {
         match self.shape {
-            NodeShape::Circle => {
-                let size = rect.height * 1.55;
-                let c = center(rect);
-                Rect::new(c.x - size * 0.5, c.y - size * 0.5, size, size)
-            }
-            _ => rect,
+            NodeShape::Circle => (height * 1.55, height * 1.55),
+            NodeShape::Diamond => (width, height + 32.0),
+            _ => (width, height),
         }
     }
 
-    /// Draw the node; returns whether it was clicked.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, label: &str) -> bool {
+    /// Draw the node filling `area` (see [`GraphNode::outline`]); returns
+    /// whether it was clicked.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, label: &str) -> bool {
         let variant = if self.selected {
             ButtonVariant::Selected
         } else {
@@ -231,45 +233,55 @@ impl GraphNode {
         };
         match self.shape {
             NodeShape::Diamond => {
-                let response = ui.interact(id, rect);
-                let p = ui.theme.palette;
-                let c = center(rect);
-                let top = Point::new(c.x, rect.y - 16.0);
-                let left = Point::new(rect.x, c.y);
-                let bottom = Point::new(c.x, rect.bottom() + 16.0);
-                let right = Point::new(rect.right(), c.y);
-                fill_triangles(
-                    ui,
-                    &[top, left, bottom, top, bottom, right],
-                    if self.selected { p.accent } else { p.raised },
-                );
-                Label::new()
-                    .weight(500)
-                    .color(if self.selected { on(p.accent) } else { p.text })
-                    .align(TextAlign::Center)
-                    .show(ui, rect, label);
-                response.clicked
+                let selected = self.selected;
+                area.show(ui, |ui, rect| {
+                    let response = ui.interact(id, rect);
+                    let p = ui.theme.palette;
+                    let c = center(rect);
+                    let top = Point::new(c.x, rect.y);
+                    let left = Point::new(rect.x, c.y);
+                    let bottom = Point::new(c.x, rect.bottom());
+                    let right = Point::new(rect.right(), c.y);
+                    fill_triangles(
+                        ui,
+                        &[top, left, bottom, top, bottom, right],
+                        if selected { p.accent } else { p.raised },
+                    );
+                    Label::new()
+                        .weight(500)
+                        .color(if selected { on(p.accent) } else { p.text })
+                        .align(TextAlign::Center)
+                        .paint(ui, rect, label);
+                    response.clicked
+                })
             }
             NodeShape::Circle => {
+                let side = area.width().min(area.height());
+                let room = area.place_at_most(
+                    side,
+                    side,
+                    HorizontalAlignment::Center,
+                    VerticalAlignment::Center,
+                );
                 Button::new(label)
                     .variant(variant)
                     .circular()
                     .font_size(13.0)
                     .padding(4.0)
-                    .show(ui, id, self.outline(rect))
+                    .show(ui, id, room)
                     .clicked
             }
             NodeShape::Pill => {
                 Button::new(label)
                     .variant(variant)
                     .circular()
-                    .show(ui, id, rect)
+                    .show(ui, id, area)
                     .clicked
             }
             NodeShape::Box => {
                 Button::new(label)
                     .variant(variant)
-                    .show(ui, id, rect)
+                    .show(ui, id, area)
                     .clicked
             }
         }
@@ -359,14 +371,14 @@ impl<'a> FlowGraph<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        area: Rect,
+        area: Area,
         camera: &mut GraphCamera,
         selected: &mut String,
         time: f32,
     ) {
         let p = ui.theme.palette;
         camera.follow(ui);
-        let (scale, transform) = camera.transform(area, self.size.0, self.size.1);
+        let (scale, transform) = camera.transform(area.rect(), self.size.0, self.size.1);
         let rects: Vec<Rect> = self
             .nodes
             .iter()
@@ -380,7 +392,7 @@ impl<'a> FlowGraph<'a> {
                 )
             })
             .collect();
-        ui.with_clip(area, |ui| {
+        area.canvas(ui, |ui, _| {
             for edge in self.edges {
                 let (a, b) = (rects[edge.from], rects[edge.to]);
                 let from = Point::new(a.right(), a.y + a.height * 0.5);
@@ -400,61 +412,56 @@ impl<'a> FlowGraph<'a> {
                 }
                 arrow(ui, Point::new(mid, to.y), to, edge.color);
                 if !edge.label.is_empty() {
-                    Label::muted().size(10.0).weight(500).show(
+                    Label::muted().size(10.0).weight(500).paint(
                         ui,
                         Rect::new(mid - 20.0, to.y - 22.0, 48.0, 20.0),
                         &edge.label,
                     );
                 }
             }
-            for (node, rect) in self.nodes.iter().zip(&rects) {
-                if ui
-                    .interact(&format!("{id}-node-{}", node.id), *rect)
-                    .clicked
-                {
-                    *selected = node.id.clone();
-                }
-                let stroke = if *selected == node.id {
-                    p.accent
-                } else {
-                    node.color
-                };
-                panel(ui, *rect, p.surface, stroke, 8.0 * scale);
-                let mut lines = Strip::column(
-                    rect.inset_by(crate::Insets::new(
-                        10.0 * scale,
-                        8.0 * scale,
-                        10.0 * scale,
-                        0.0,
-                    )),
-                    2.0 * scale,
-                );
-                Label::new().size(13.0 * scale).weight(600).show(
+        });
+        for (node, rect) in self.nodes.iter().zip(&rects) {
+            let chosen = *selected == node.id;
+            let room = seen_at(&area, *rect);
+            if !in_view(&room) {
+                continue;
+            }
+            let clicked = room.show(ui, |ui, rect| {
+                let clicked = ui
+                    .interact(&format!("{id}-node-{}", node.id), rect)
+                    .clicked;
+                let stroke = if chosen { p.accent } else { node.color };
+                fill_box(ui, rect, p.surface, stroke, 8.0 * scale);
+                let inner = rect.inset_by(Insets::new(10.0 * scale, 8.0 * scale, 10.0 * scale, 0.0));
+                let (title, rest) = inner.split_top(24.0 * scale, 2.0 * scale);
+                let description = rest.split_top(20.0 * scale, 0.0).0;
+                Label::new()
+                    .size(13.0 * scale)
+                    .weight(600)
+                    .paint(ui, title, &node.title);
+                Label::muted()
+                    .size(11.0 * scale)
+                    .paint(ui, description, &node.description);
+                fill_box(
                     ui,
-                    lines.leading(24.0 * scale),
-                    &node.title,
-                );
-                Label::muted().size(11.0 * scale).show(
-                    ui,
-                    lines.leading(20.0 * scale),
-                    &node.description,
-                );
-                panel(
-                    ui,
-                    rect.inset_by(crate::Insets::new(0.0, 10.0 * scale, 7.0 * scale, 0.0))
+                    rect.inset_by(Insets::new(0.0, 10.0 * scale, 7.0 * scale, 0.0))
                         .align(
                             5.0 * scale,
                             5.0 * scale,
-                            crate::HorizontalAlignment::Right,
-                            crate::VerticalAlignment::Top,
+                            HorizontalAlignment::Right,
+                            VerticalAlignment::Top,
                         ),
                     node.color,
                     [0.0; 4],
                     2.5 * scale,
                 );
+                clicked
+            });
+            if clicked {
+                *selected = node.id.clone();
             }
-            camera.drag(ui, id, area);
-        });
+        }
+        area.canvas(ui, |ui, rect| camera.drag(ui, id, rect));
     }
 }
 
@@ -492,7 +499,7 @@ impl<'a> NetworkGraph<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        area: Rect,
+        area: Area,
         camera: &mut GraphCamera,
         selected: &mut String,
         time: f32,
@@ -516,13 +523,13 @@ impl<'a> NetworkGraph<'a> {
             Point::new(450.0, 210.0),
             135.0,
         );
-        let (scale, transform) = camera.transform(area, 900.0, 420.0);
+        let (scale, transform) = camera.transform(area.rect(), 900.0, 420.0);
         let points: Vec<Point> = self
             .nodes
             .iter()
             .map(|n| transform(layout.positions[&n.id]))
             .collect();
-        ui.with_clip(area, |ui| {
+        area.canvas(ui, |ui, _| {
             for edge in self.edges {
                 let (a, b) = (points[edge.from], points[edge.to]);
                 let from = circle_connection(a, b, 35.0 * scale);
@@ -544,10 +551,12 @@ impl<'a> NetworkGraph<'a> {
                         .align(TextAlign::Center);
                     let width = (label.width(ui, &edge.label).ceil() + 12.0).max(48.0);
                     let tag = Rect::new(middle.x - width * 0.5, middle.y - 10.0, width, 20.0);
-                    panel(ui, tag, p.surface, [0.0; 4], 4.0);
-                    label.show(ui, tag, &edge.label);
+                    fill_box(ui, tag, p.surface, [0.0; 4], 4.0);
+                    label.paint(ui, tag, &edge.label);
                 }
             }
+        });
+        {
             for (node, point) in self.nodes.iter().zip(&points) {
                 let size = 70.0 * scale;
                 let rect = Rect::new(point.x - size * 0.5, point.y - size * 0.5, size, size);
@@ -561,18 +570,24 @@ impl<'a> NetworkGraph<'a> {
                     .circular()
                     .font_size(12.0 * scale)
                     .padding(3.0 * scale);
+                let mark = ui.mark();
                 if button
-                    .show(ui, &format!("{id}-node-{}", node.id), rect)
+                    .show(ui, &format!("{id}-node-{}", node.id), seen_at(&area, rect))
                     .clicked
                 {
                     *selected = node.id.clone();
                 }
-                if let Some(command) = ui.last_command_mut() {
-                    command.style.stroke = node.color;
+                // Its ring in its own colour -- if it was drawn at all: one
+                // scrolled out of the view draws nothing, and the last
+                // command is then another node's.
+                if ui.mark() > mark {
+                    if let Some(command) = ui.last_command_mut() {
+                        command.style.stroke = node.color;
+                    }
                 }
             }
-            camera.drag(ui, id, area);
-        });
+        }
+        area.canvas(ui, |ui, rect| camera.drag(ui, id, rect));
     }
 }
 
@@ -736,18 +751,17 @@ impl HierarchyGraph {
         self
     }
 
-    /// Draw the tree in `rect`, the toolbar along its top when editable.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, model: &mut HierarchyGraphModel) {
-        let mut column = Strip::column(rect, 18.0);
+    /// Draw the tree in `area`, the toolbar along its top when editable.
+    pub fn show(&self, ui: &mut Ui, id: &str, mut area: Area, model: &mut HierarchyGraphModel) {
         if self.editable {
-            let mut tools = Strip::row(column.leading(34.0), 12.0);
-            let delete = tools.trailing(112.0);
-            let add = tools.trailing(112.0);
-            let rename = tools.trailing(100.0);
+            let mut tools = area.take_at_most(Side::Top, 34.0, 18.0);
+            let delete = tools.take_at_most(Side::Right, 112.0, 12.0);
+            let add = tools.take_at_most(Side::Right, 112.0, 12.0);
+            let rename = tools.take_at_most(Side::Right, 100.0, 12.0);
             TextInput::new("Node label").show(
                 ui,
                 &format!("{id}-label"),
-                tools.rest(),
+                tools,
                 &mut model.draft,
             );
             if Button::new("Rename")
@@ -780,7 +794,7 @@ impl HierarchyGraph {
         let levels = (depth + 1) as f32;
         // Each level is a node and the gap to the next. A tree too wide for
         // its nodes to be read scrolls sideways rather than squeeze them.
-        let mut view = Area::root(column.rest().inset_by(crate::Insets::symmetric(4.0, 0.0)));
+        let mut view = area.inset(Insets::symmetric(4.0, 0.0));
         let scrolls = view.width() / levels - LEVEL_GAP < NODE_MIN;
         let bar = scrolls.then(|| SideScroll::take_bar(&mut view)).flatten();
         let room = view.rect();
@@ -790,7 +804,8 @@ impl HierarchyGraph {
             room.width
         };
         model.scroll.follow(ui, room, content);
-        let area = model.scroll.content(&view, content).rect();
+        let tree = model.scroll.content(&view, content);
+        let area = tree.rect();
         let node_w = (area.width / levels - LEVEL_GAP).clamp(24.0, 134.0);
         let node_h = (area.height / rows - 8.0).clamp(18.0, 40.0);
         let places: HashMap<u64, Rect> = positions
@@ -813,7 +828,7 @@ impl HierarchyGraph {
             .collect();
         let edge = with_alpha(INFO, 1.0);
         let mut select = None;
-        view.canvas(ui, |ui, _| {
+        tree.canvas(ui, |ui, _| {
             for node in &model.nodes {
                 if let Some(parent) = node.parent {
                     let (a, b) = (places[&parent], places[&node.id]);
@@ -826,24 +841,24 @@ impl HierarchyGraph {
                     );
                 }
             }
-            for node in &model.nodes {
-                if GraphNode::new(NodeShape::Box)
-                    .selected(model.selected == node.id)
-                    .show(
-                        ui,
-                        &format!("{id}-node-{}", node.id),
-                        places[&node.id],
-                        &node.label,
-                    )
-                {
-                    select = Some(node.id);
-                }
-            }
         });
+        for node in &model.nodes {
+            if GraphNode::new(NodeShape::Box)
+                .selected(model.selected == node.id)
+                .show(
+                    ui,
+                    &format!("{id}-node-{}", node.id),
+                    seen_at(&tree, places[&node.id]),
+                    &node.label,
+                )
+            {
+                select = Some(node.id);
+            }
+        }
         if let Some(bar) = bar {
             model
                 .scroll
-                .finish(ui, id, room, bar.rect(), content, false);
+                .finish(ui, id, &view, bar, content, false);
         }
         if let Some(node) = select {
             model.select(node);

@@ -1,13 +1,13 @@
 use super::button::{Button, ButtonVariant};
-use super::card::panel;
+use super::card::fill_box;
 use super::feedback::{Badge, Spinner, StatusVariant};
 use super::side_scroll::SideScroll;
 use super::theme::with_alpha;
 use super::Label;
 use crate::icon::Icon;
 use crate::vector::line;
-use crate::{Area, Flex, Insets, Size, Stack, Strip, Ui};
-use ui_kit_core::{Color, Point, Rect, TextAlign};
+use crate::{Area, Axis, Insets, Side, Size, Ui};
+use ui_kit_core::{Color, Point, TextAlign};
 
 /// A column of a [`Table`].
 #[derive(Clone, Debug, PartialEq)]
@@ -248,12 +248,13 @@ impl<'a> Table<'a> {
         order
     }
 
-    /// Draw the table in `rect`'s width; `time` turns the loading spinner.
+    /// Draw the table from the top of `area`, as tall as it is
+    /// ([`TableResponse::height`]); `time` turns the loading spinner.
     pub fn show(
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        mut area: Area,
         sort: &mut Option<TableSort>,
         time: f32,
     ) -> TableResponse {
@@ -264,26 +265,23 @@ impl<'a> Table<'a> {
         // Too narrow for its columns, the table scrolls sideways: the
         // scroll is kept by the table, under its id.
         let needed = self.content_width(ui);
-        let scrolls = needed > rect.width + 0.5;
+        let scrolls = needed > area.width() + 0.5;
         response.height += SideScroll::bar_room(scrolls);
-        let mut view = Area::root(rect.split_top(response.height, 0.0).0);
+        let mut view = area.take_at_most(Side::Top, response.height, 0.0);
         let bar = scrolls.then(|| SideScroll::take_bar(&mut view)).flatten();
         let room = view.rect();
         let content = if scrolls { needed } else { room.width };
         let key = format!("{id}-scroll");
         let mut scroll: SideScroll = ui.data(&key).unwrap_or_default();
         scroll.follow(ui, room, content);
-        let rect = scroll.content(&view, content).rect();
         let sizes: Vec<Size> = self
             .widths(&self.least(ui), content)
             .into_iter()
             .map(Size::Fixed)
             .collect();
-        view.canvas(ui, |ui, _| {
-            response.sorted = self.draw(ui, id, rect, &sizes, sort, time)
-        });
+        response.sorted = self.draw(ui, id, scroll.content(&view, content), &sizes, sort, time);
         if let Some(bar) = bar {
-            scroll.finish(ui, id, room, bar.rect(), content, false);
+            scroll.finish(ui, id, &view, bar, content, false);
         }
         ui.set_data(&key, scroll);
         response
@@ -293,19 +291,19 @@ impl<'a> Table<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        mut area: Area,
         sizes: &[Size],
         sort: &mut Option<TableSort>,
         time: f32,
     ) -> bool {
         let p = ui.theme.palette;
         let loading = self.options.loading;
-        let cells = |row: Rect| Flex::row(0.0).place(row, sizes);
-        let (header, body) = rect.split_top(HEADER, 0.0);
-        let body = body.split_top(self.height() - HEADER, 0.0).0;
+        let cells = |row: Area| row.split(Axis::Horizontal, sizes, 0.0).unwrap_or_default();
+        let header = area.take_at_most(Side::Top, HEADER, 0.0);
+        let body = area.take_at_most(Side::Top, self.height() - HEADER, 0.0);
         let mut sorted = false;
 
-        panel(ui, header, p.raised, [0.0; 4], 8.0);
+        header.canvas(ui, |ui, rect| fill_box(ui, rect, p.raised, [0.0; 4], 8.0));
         for (i, (column, cell)) in self.columns.iter().zip(cells(header)).enumerate() {
             let active = sort.filter(|s| s.column == i);
             let mut button = Button::new(&column.title)
@@ -337,16 +335,28 @@ impl<'a> Table<'a> {
                 .show(ui, body, self.empty);
             return sorted;
         }
-        let mut lines = Stack::new(body, 0.0);
+        // The rows, seen through the body; the body is kept for what covers
+        // them while loading.
+        let mut lines = body.scrolled(Axis::Vertical, body.height(), 0.0);
         for (position, index) in self.order(*sort).into_iter().enumerate() {
-            let row = lines.row(self.row_height());
-            let hovered = self.options.hoverable
-                && !loading
-                && ui.pointer_over(row)
-                && ui.input().pointer.is_some_and(|pt| row.contains(pt));
-            if (self.options.striped && position % 2 == 1) || hovered {
-                panel(ui, row, p.raised, [0.0; 4], 0.0);
-            }
+            let row = lines.take_at_most(Side::Top, self.row_height(), 0.0);
+            let (hoverable, striped, borderless) = (
+                self.options.hoverable && !loading,
+                self.options.striped && position % 2 == 1,
+                self.options.borderless,
+            );
+            row.canvas(ui, |ui, row| {
+                let hovered = hoverable
+                    && ui.pointer_over(row)
+                    && ui.input().pointer.is_some_and(|pt| row.contains(pt));
+                if striped || hovered {
+                    fill_box(ui, row, p.raised, [0.0; 4], 0.0);
+                }
+                if !borderless {
+                    let y = row.bottom() - 0.5;
+                    line(ui, Point::new(row.x, y), Point::new(row.right(), y), 1.0, p.border);
+                }
+            });
             for ((column, cell), area) in self.columns.iter().zip(&self.rows[index]).zip(cells(row))
             {
                 match cell {
@@ -365,8 +375,7 @@ impl<'a> Table<'a> {
                         }
                         badge.show(
                             ui,
-                            area.inset_by(Insets::symmetric(8.0, 0.0))
-                                .center_vertically(24.0),
+                            area.inset(Insets::symmetric(8.0, 0.0)).middle_band(24.0),
                             text,
                         );
                     }
@@ -380,32 +389,32 @@ impl<'a> Table<'a> {
                         // an ellipsis rather than run into the row under it.
                         label.align(column.align).ellipsis().show(
                             ui,
-                            area.inset_by(Insets::new(12.0, 0.0, 8.0, 0.0)),
+                            area.inset(Insets::new(12.0, 0.0, 8.0, 0.0)),
                             text,
                         );
                     }
                 }
             }
-            if !self.options.borderless {
-                line(
-                    ui,
-                    Point::new(row.x, row.bottom()),
-                    Point::new(row.right(), row.bottom()),
-                    1.0,
-                    p.border,
-                );
-            }
         }
 
         if loading {
-            panel(ui, body, with_alpha(p.background, 0.8), [0.0; 4], 0.0);
+            body.canvas(ui, |ui, rect| {
+                fill_box(ui, rect, with_alpha(p.background, 0.8), [0.0; 4], 0.0)
+            });
             let label = Label::muted().size(13.0).weight(500);
             let text = "Loading";
             let width = 24.0 + 8.0 + label.width(ui, text);
-            let mut status = Strip::row(body.center_horizontally(width.min(body.width)), 8.0);
-            Spinner::new(20.0).show(ui, status.leading(24.0), time);
-            label.show(ui, status.rest(), text);
+            let height = body.height();
+            let mut status = body.place_at_most(
+                width,
+                height,
+                crate::HorizontalAlignment::Center,
+                crate::VerticalAlignment::Top,
+            );
+            Spinner::new(20.0).show(ui, status.take_at_most(Side::Left, 24.0, 8.0), time);
+            label.show(ui, status, text);
         }
         sorted
     }
 }
+

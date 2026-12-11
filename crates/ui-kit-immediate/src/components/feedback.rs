@@ -1,4 +1,4 @@
-use super::card::panel;
+use super::card::fill_box;
 use super::theme::{base, with_alpha, DANGER, INFO, SUCCESS, WARNING};
 use super::Label;
 use crate::{Area, Response, Side, Ui};
@@ -93,7 +93,15 @@ impl Badge {
         ui.fit_text(text, &self.style(ui))
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect, text: &str) {
+    pub fn show(&self, ui: &mut Ui, area: Area, text: &str) {
+        if !super::in_view(&area) {
+            return;
+        }
+        area.show(ui, |ui, rect| self.paint(ui, rect, text));
+    }
+
+    /// The badge at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, text: &str) {
         let style = self.style(ui);
         ui.with_style(style, |ui| {
             ui.paint("button", text, rect, 0.0, Response::default(), false)
@@ -132,23 +140,19 @@ impl Notification {
 
     pub fn show(&self, ui: &mut Ui, area: Area, title: &str, body: &str) {
         let color = self.variant.color(ui);
-        panel(
-            ui,
-            area.rect(),
-            with_alpha(color, 0.08),
-            with_alpha(color, 0.2),
-            10.0,
-        );
+        area.canvas(ui, |ui, rect| {
+            fill_box(ui, rect, with_alpha(color, 0.08), with_alpha(color, 0.2), 10.0)
+        });
         let mut lines = area.inset(Self::INSETS);
         let heading = Self::title(color);
         let height = heading.height(ui, title, lines.width()).max(24.0);
         if let Some(at) = lines.take(Side::Top, height, 2.0) {
-            heading.show(ui, at.rect(), title);
+            heading.show(ui, at, title);
         }
         let text = Self::body();
         let height = text.height(ui, body, lines.width()).max(22.0);
         if let Some(at) = lines.take(Side::Top, height, 0.0) {
-            text.show(ui, at.rect(), body);
+            text.show(ui, at, body);
         }
     }
 }
@@ -170,31 +174,33 @@ impl ProgressBar {
     }
 
     /// Draw the bar filled to `value`, from 0 to 1.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, value: f32) {
+    pub fn show(&self, ui: &mut Ui, area: Area, value: f32) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, value));
+    }
+
+    /// The bar at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, value: f32) {
         let p = ui.theme.palette;
         let radius = (rect.height * 0.5).min(4.0);
-        panel(ui, rect, p.raised, [0.0; 4], radius);
-        panel(
-            ui,
-            Rect {
-                width: rect.width * value.clamp(0.0, 1.0),
-                ..rect
-            },
-            self.color.unwrap_or(p.accent),
-            [0.0; 4],
-            radius,
-        );
+        fill_box(ui, rect, p.raised, [0.0; 4], radius);
+        let (done, _) = rect.split_left(rect.width * value.clamp(0.0, 1.0), 0.0);
+        fill_box(ui, done, self.color.unwrap_or(p.accent), [0.0; 4], radius);
     }
 
     /// Draw work under way with no telling how far: a segment that sweeps
     /// across the track, as it is `time` seconds in.
-    pub fn show_working(&self, ui: &mut Ui, rect: Rect, time: f32) {
+    pub fn show_working(&self, ui: &mut Ui, area: Area, time: f32) {
+        area.show(ui, |ui, rect| self.paint_working(ui, rect, time));
+    }
+
+    /// [`ProgressBar::show_working`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint_working(&self, ui: &mut Ui, rect: Rect, time: f32) {
         const SEGMENT: f32 = 0.3;
         const PERIOD: f32 = 1.6;
 
         let p = ui.theme.palette;
         let radius = (rect.height * 0.5).min(4.0);
-        panel(ui, rect, p.raised, [0.0; 4], radius);
+        fill_box(ui, rect, p.raised, [0.0; 4], radius);
         // Enters from the left edge and leaves by the right, clipped to the track.
         let phase = (time / PERIOD).fract() * (1.0 + SEGMENT) - SEGMENT;
         let start = phase.max(0.0);
@@ -202,13 +208,11 @@ impl ProgressBar {
         if end <= start {
             return;
         }
-        panel(
+        let (_, from) = rect.split_left(rect.width * start, 0.0);
+        let (sweep, _) = from.split_left(rect.width * (end - start), 0.0);
+        fill_box(
             ui,
-            Rect {
-                x: rect.x + rect.width * start,
-                width: rect.width * (end - start),
-                ..rect
-            },
+            sweep,
             self.color.unwrap_or(p.accent),
             [0.0; 4],
             radius,
@@ -234,25 +238,25 @@ impl Spinner {
     }
 
     /// Draw the spinner in the middle of `rect`, as it is `time` seconds in.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, time: f32) {
+    pub fn show(&self, ui: &mut Ui, area: Area, time: f32) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, time));
+    }
+
+    /// The spinner in the middle of `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, time: f32) {
         let color = self.color.unwrap_or(ui.theme.palette.accent);
         let center = crate::vector::center(rect);
         let dot = 4.0;
         for i in 0..16 {
             let angle = time * 4.0 + i as f32 / 16.0 * std::f32::consts::TAU;
             let radius = self.size * 0.5;
-            panel(
-                ui,
-                Rect::new(
-                    center.x + angle.cos() * radius - dot * 0.5,
-                    center.y + angle.sin() * radius - dot * 0.5,
-                    dot,
-                    dot,
-                ),
-                with_alpha(color, i as f32 / 16.0),
-                [0.0; 4],
-                dot * 0.5,
+            let at = Rect::new(
+                center.x + angle.cos() * radius - dot * 0.5,
+                center.y + angle.sin() * radius - dot * 0.5,
+                dot,
+                dot,
             );
+            fill_box(ui, at, with_alpha(color, i as f32 / 16.0), [0.0; 4], dot * 0.5);
         }
     }
 }
@@ -280,7 +284,12 @@ impl StatusDot {
     }
 
     /// Draw the dot in the middle of `rect`, `time` seconds in.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, time: f32) {
+    pub fn show(&self, ui: &mut Ui, area: Area, time: f32) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, time));
+    }
+
+    /// The dot in the middle of `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, time: f32) {
         let middle = crate::vector::center(rect);
         let radius = (rect.width.min(rect.height) * 0.5).max(2.0);
         if self.pulse {

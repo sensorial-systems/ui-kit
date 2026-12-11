@@ -1,11 +1,12 @@
 //! A roadmap: projects, their milestones and tasks as bars across columns of time.
 use super::button::{Button, ButtonVariant};
-use super::card::panel;
+use super::card::fill_box;
 use super::feedback::ProgressBar;
 use super::Label;
 use crate::icon::Icon;
 use crate::vector::line;
-use crate::{CursorIcon, Insets, Stack, Ui};
+use super::seen_at;
+use crate::{Area, CursorIcon, Insets, Side, Ui};
 use ui_kit_core::{Color, Point, Rect};
 
 /// A span of the timeline, as fractions of its full width.
@@ -166,21 +167,26 @@ impl<'a> Timeline<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        mut area: Area,
         projects: &mut [TimelineProject],
         state: &mut TimelineState,
     ) -> bool {
         let p = ui.theme.palette;
-        let rect = Rect {
-            height: self.height(projects),
-            ..rect
-        };
-        let (days, body) = rect.split_top(HEADER, HEADER_GAP);
-        let (_, tracks) = body.split_left(self.names, 0.0);
+        let height = self.height(projects);
+        let mut board = area.take_at_most(Side::Top, height, 0.0);
+        // The names down the left, and the tracks -- the days over them --
+        // across the rest.
+        let mut names = board.take_at_most(Side::Left, self.names, 0.0);
+        names.skip(Side::Top, HEADER + HEADER_GAP);
+        let mut tracks = board;
+        let whole = tracks.rect();
+        let (days_rect, bottom) = (whole.split_top(HEADER, 0.0).0, whole.bottom());
         // Columns fill the tracks with a little room at the end, times the zoom.
-        let span = (tracks.width - 10.0).max(0.0) * self.zoom;
-        let columns =
-            Rect::new(tracks.x, days.y, span, days.height).columns(self.columns.len().max(1), 0.0);
+        let span = (whole.width - 10.0).max(0.0) * self.zoom;
+        let columns = days_rect
+            .split_left(span, 0.0)
+            .0
+            .columns(self.columns.len().max(1), 0.0);
         // A date wider than a day labels every second (or third...) day,
         // given those days' room, rather than run into the next.
         let heading = Label::muted().size(12.0).weight(500);
@@ -191,25 +197,33 @@ impl<'a> Timeline<'a> {
             .fold(0.0, f32::max);
         let each = columns.first().map_or(1.0, |day| day.width.max(1.0));
         let every = ((widest + 4.0) / each).ceil().max(1.0) as usize;
-        for (i, (label, day)) in self.columns.iter().zip(&columns).enumerate() {
-            if day.x < rect.right() {
-                if i % every == 0 {
-                    let room = days
-                        .split_left(day.x - days.x, 0.0)
+        // The days' rules down the whole board, under the bars.
+        tracks.canvas(ui, |ui, _| {
+            for day in &columns {
+                if day.x < whole.right() {
+                    line(
+                        ui,
+                        Point::new(day.x + 0.5, day.bottom()),
+                        Point::new(day.x + 0.5, bottom),
+                        1.0,
+                        p.border,
+                    );
+                }
+            }
+        });
+        let days = tracks.take_at_most(Side::Top, HEADER, HEADER_GAP);
+        days.canvas(ui, |ui, _| {
+            for (i, (label, day)) in self.columns.iter().zip(&columns).enumerate() {
+                if day.x < whole.right() && i % every == 0 {
+                    let room = days_rect
+                        .split_left(day.x - days_rect.x, 0.0)
                         .1
                         .split_left(each * every as f32, 0.0)
                         .0;
-                    heading.ellipsis().show(ui, room, label);
+                    heading.ellipsis().paint(ui, room, label);
                 }
-                line(
-                    ui,
-                    Point::new(day.x, day.bottom()),
-                    Point::new(day.x, rect.bottom()),
-                    1.0,
-                    p.border,
-                );
             }
-        }
+        });
 
         let bar = |track: Rect, range: TimelineRange, height: f32| {
             Rect::new(
@@ -223,14 +237,13 @@ impl<'a> Timeline<'a> {
         let pointer = ui.input().pointer;
         let down = ui.input().down;
         let mut changed = false;
-        let mut stack = Stack::new(body, ROW_GAP);
         for (row, depth) in Self::rows(projects) {
-            let (name, track) = stack.row(ROW).split_left(self.names, 0.0);
+            let name = names.take_at_most(Side::Top, ROW, ROW_GAP);
+            let track = tracks.take_at_most(Side::Top, ROW, ROW_GAP);
             let indent = INDENT * depth as f32;
             let name = name
-                .inset_by(Insets::new(indent, 0.0, 0.0, 0.0))
-                .split_left(160.0 - indent, 0.0)
-                .0;
+                .inset(Insets::new(indent, 0.0, 0.0, 0.0))
+                .take_at_most(Side::Left, 160.0 - indent, 0.0);
             let expander = |expanded: bool| {
                 if expanded {
                     Icon::ChevronDown
@@ -264,13 +277,8 @@ impl<'a> Timeline<'a> {
                     {
                         milestone.expanded = !milestone.expanded;
                     }
-                    ui.with_clip(tracks, |ui| {
-                        ProgressBar::new().show(
-                            ui,
-                            bar(track, milestone.range, 24.0),
-                            milestone.progress,
-                        );
-                    });
+                    let room = bar(track.rect(), milestone.range, 24.0);
+                    ProgressBar::new().show(ui, seen_at(&track, room), milestone.progress);
                 }
                 Row::Task(path) => {
                     let (i, m, t) = path;
@@ -280,11 +288,12 @@ impl<'a> Timeline<'a> {
                     };
                     Label::new().size(12.0).show(
                         ui,
-                        name.inset_by(Insets::new(4.0, 0.0, 0.0, 0.0)),
+                        name.inset(Insets::new(4.0, 0.0, 0.0, 0.0)),
                         &task.title,
                     );
-                    let rect = bar(track, task.range, 22.0);
-                    let response = ui.interact(&format!("{id}-{}", task.id), rect);
+                    let rect = bar(track.rect(), task.range, 22.0);
+                    let task_id = format!("{id}-{}", task.id);
+                    let response = track.canvas(ui, |ui, _| ui.interact(&task_id, rect));
                     let near_end = pointer.is_some_and(|pt| pt.x > rect.right() - RESIZE_EDGE);
                     if response.hovered || state.drag.is_some_and(|d| d.task == path) {
                         let resizing = state.drag.map_or(near_end, |d| d.resize);
@@ -319,8 +328,8 @@ impl<'a> Timeline<'a> {
                         }
                     }
                     let color = task.color;
-                    let rect = bar(track, task.range, 22.0);
-                    ui.with_clip(tracks, |ui| panel(ui, rect, color, [0.0; 4], 5.0));
+                    let rect = bar(track.rect(), task.range, 22.0);
+                    track.canvas(ui, |ui, _| fill_box(ui, rect, color, [0.0; 4], 5.0));
                 }
             }
         }

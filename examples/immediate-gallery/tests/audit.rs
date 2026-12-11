@@ -53,6 +53,7 @@ fn faults(width: f32) -> (Vec<String>, Vec<String>) {
                 BoxFault::Covered { under, over, .. } => format!("covered: {under} / {over}"),
                 BoxFault::OffPage { name, .. } => format!("off: {name}"),
                 BoxFault::NoRoom { name, .. } => format!("no room: {name}"),
+                BoxFault::Unplaced { name, .. } => format!("unplaced: {name}"),
             };
             misplaced.entry(key).or_insert(fault.to_string());
         }

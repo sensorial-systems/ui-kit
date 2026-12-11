@@ -4,11 +4,11 @@
 //! when its tabs don't fit, a [`Segmented`] choice of a few options, a
 //! [`LinkList`] whose rows lead somewhere, and a [`PropertyList`].
 
-use super::card::panel;
+use super::card::fill_box;
 use super::theme::{is_dark, rgb, with_alpha};
 use super::Label;
 use crate::icon::Icon;
-use crate::{vector, CursorIcon, Response, Strip, Ui};
+use crate::{vector, Area, Axis, CursorIcon, Insets, Response, Side, Size, Ui};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
 
 /// A flat card: white on a light page (the page's surface on a dark one),
@@ -46,14 +46,19 @@ impl Surface {
         self
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
+    /// Draws the surface filling `area`, and gives `area` back to cut
+    /// what's on it from.
+    pub fn show(&self, ui: &mut Ui, area: Area) -> Area {
+        area.canvas(ui, |ui, rect| self.paint(ui, rect));
+        area
+    }
+
+    /// The surface at `rect`, inside the area being drawn.
+    fn paint(&self, ui: &mut Ui, rect: Rect) {
         let p = ui.theme.palette;
         let dark = is_dark(&p);
         if !dark {
-            let shadow = Rect {
-                y: rect.y + 1.0,
-                ..rect
-            };
+            let shadow = rect.inset_by(Insets::new(0.0, 1.0, 0.0, -1.0));
             ui.shadow_box(shadow, self.radius, 3.0, [0.06, 0.09, 0.18, 0.06]);
         }
         let fill = if dark { p.surface } else { rgb(0xffffff) };
@@ -62,14 +67,24 @@ impl Surface {
         } else {
             p.border
         };
-        panel(ui, rect, fill, stroke, self.radius);
+        fill_box(ui, rect, fill, stroke, self.radius);
     }
 }
 
-/// `rect` filled in the border color: a hairline between things.
-pub fn divider(ui: &mut Ui, rect: Rect) {
+/// `area` filled in the border color: a hairline between things.
+pub fn divider(ui: &mut Ui, area: Area) {
+    area.show(ui, hairline);
+}
+
+/// A hairline at `rect`, inside the area being drawn.
+fn hairline(ui: &mut Ui, rect: Rect) {
     let color = ui.theme.palette.border;
-    panel(ui, rect, color, [0.0; 4], 0.0);
+    fill_box(ui, rect, color, [0.0; 4], 0.0);
+}
+
+/// `rect`'s full width, `height` tall, from `y` down: a mark's place.
+fn band(rect: Rect, y: f32, height: f32) -> Rect {
+    rect.split_top(y - rect.y, 0.0).1.split_top(height, 0.0).0
 }
 
 /// How a figure moved, as a small tinted pill: an arrow up or down, and
@@ -134,32 +149,35 @@ impl<'a> Delta<'a> {
         Self::label().width(ui, self.text) + arrow + 2.0 * Self::PAD
     }
 
-    /// Draws the pill at the left of `rect`, centred down it.
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
-        let width = self.width(ui).min(rect.width);
-        let pill = Rect::new(rect.x, rect.y, width, rect.height).center_vertically(Self::HEIGHT);
+    /// Draws the pill at the left of `area`, centred down it.
+    pub fn show(&self, ui: &mut Ui, mut area: Area) {
+        let width = self.width(ui).min(area.width());
+        let pill = area
+            .take_at_most(Side::Left, width, 0.0)
+            .middle_band(Self::HEIGHT);
         let (fill, ink) = self.colors(ui);
-        panel(ui, pill, fill, [0.0; 4], Self::HEIGHT / 2.0);
-        let mut text = pill.inset_by(crate::Insets::symmetric(Self::PAD, 0.0));
+        pill.canvas(ui, |ui, rect| fill_box(ui, rect, fill, [0.0; 4], Self::HEIGHT / 2.0));
+        let mut text = pill.inset(Insets::symmetric(Self::PAD, 0.0));
         if let Some(rising) = self.rising {
-            let (mark, rest) = text.split_left(Self::ARROW, 4.0);
-            let (cx, cy) = (mark.x + mark.width / 2.0, mark.y + mark.height / 2.0);
-            let (w, h) = (Self::ARROW / 2.0, Self::ARROW * 0.35);
-            let triangle = if rising {
-                [
-                    Point::new(cx - w, cy + h),
-                    Point::new(cx + w, cy + h),
-                    Point::new(cx, cy - h),
-                ]
-            } else {
-                [
-                    Point::new(cx - w, cy - h),
-                    Point::new(cx + w, cy - h),
-                    Point::new(cx, cy + h),
-                ]
-            };
-            vector::fill_triangles(ui, &triangle, ink);
-            text = rest;
+            let mark = text.take_at_most(Side::Left, Self::ARROW, 4.0);
+            mark.show(ui, |ui, mark| {
+                let (cx, cy) = (mark.x + mark.width / 2.0, mark.y + mark.height / 2.0);
+                let (w, h) = (Self::ARROW / 2.0, Self::ARROW * 0.35);
+                let triangle = if rising {
+                    [
+                        Point::new(cx - w, cy + h),
+                        Point::new(cx + w, cy + h),
+                        Point::new(cx, cy - h),
+                    ]
+                } else {
+                    [
+                        Point::new(cx - w, cy - h),
+                        Point::new(cx + w, cy - h),
+                        Point::new(cx, cy + h),
+                    ]
+                };
+                vector::fill_triangles(ui, &triangle, ink);
+            });
         }
         Self::label()
             .color(ink)
@@ -309,47 +327,53 @@ impl<'a> Stat<'a> {
             .sum()
     }
 
-    /// Draws it inside `rect` and nowhere else: each line is cut from what
+    /// Draws it inside `area` and nowhere else: each line is cut from what
     /// the lines above it left, and a line with no room left for it is left
     /// out, with those after it, rather than drawn over what's below.
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
-        let mut column = Strip::column(rect, 0.0);
-        for (above, height, line) in self.lines(ui, rect.width) {
+    pub fn show(&self, ui: &mut Ui, mut area: Area) {
+        for (above, height, line) in self.lines(ui, area.width()) {
             // Half a pixel of slack: given exactly its height, rounding in
             // the cuts must not cost it its last line.
-            if column.remaining() + 0.5 < above + height {
+            if area.height() + 0.5 < above + height {
                 break;
             }
-            column.skip_leading(above);
-            let place = column.leading(height);
+            area.skip(Side::Top, above);
+            let place = area.take_at_most(Side::Top, height, 0.0);
             self.draw(ui, place, line);
         }
     }
 
     /// Draws `line` in `place`.
-    fn draw(&self, ui: &mut Ui, place: Rect, line: StatLine) {
+    fn draw(&self, ui: &mut Ui, mut place: Area, line: StatLine) {
         match line {
             StatLine::Label(text) => Self::caption().ellipsis().show(ui, place, &text),
             StatLine::Value => Self::figure().ellipsis().show(ui, place, self.value),
             StatLine::Delta(delta) => {
-                delta.show(ui, place);
                 let used = delta.width(ui) + 6.0;
-                if let Some(against) = self.against {
-                    if Self::small().width(ui, against) <= place.width - used {
-                        Self::small().show(ui, place.split_left(used, 0.0).1, against);
-                    }
+                let fits = self
+                    .against
+                    .filter(|against| Self::small().width(ui, against) <= place.width() - used);
+                delta.show(ui, place.take_at_most(Side::Left, used - 6.0, 6.0));
+                if let Some(against) = fits {
+                    Self::small().show(ui, place, against);
                 }
             }
             StatLine::Note(text) => Self::small().ellipsis().show(ui, place, &text),
-            StatLine::Bar => share_bar(ui, place, self.shown_parts()),
+            StatLine::Bar => {
+                let parts = self.shown_parts();
+                place.show(ui, |ui, rect| share_bar(ui, rect, parts));
+            }
             StatLine::Part(part) => {
                 let value = Label::new().size(12.0).weight(500).align(TextAlign::Right);
-                let width = (value.width(ui, &part.value) + 2.0).min(place.width * 0.6);
-                let (name, figure) = place.split_right(width, 8.0);
-                let (mark, words) = name.split_left(8.0, 6.0);
-                let center = Point::new(mark.x + 4.0, mark.y + mark.height / 2.0);
-                vector::circle(ui, center, 3.5, part.color);
-                Self::small().ellipsis().show(ui, words, &part.label);
+                let width = (value.width(ui, &part.value) + 2.0).min(place.width() * 0.6);
+                let figure = place.take_at_most(Side::Right, width, 8.0);
+                let mark = place.take_at_most(Side::Left, 8.0, 6.0);
+                let color = part.color;
+                mark.show(ui, |ui, mark| {
+                    let center = Point::new(mark.x + 4.0, mark.y + mark.height / 2.0);
+                    vector::circle(ui, center, 3.5, color);
+                });
+                Self::small().ellipsis().show(ui, place, &part.label);
                 value.show(ui, figure, &part.value);
             }
         }
@@ -376,7 +400,7 @@ enum StatLine<'a> {
 /// sliver apart; a part with none takes no room.
 fn share_bar(ui: &mut Ui, rect: Rect, parts: &[StatPart]) {
     let track = ui.theme.palette.raised;
-    panel(ui, rect, track, [0.0; 4], rect.height / 2.0);
+    fill_box(ui, rect, track, [0.0; 4], rect.height / 2.0);
     let total: f32 = parts.iter().map(|p| p.amount.max(0.0)).sum();
     if total <= 0.0 {
         return;
@@ -384,12 +408,12 @@ fn share_bar(ui: &mut Ui, rect: Rect, parts: &[StatPart]) {
     let shown: Vec<&StatPart> = parts.iter().filter(|p| p.amount > 0.0).collect();
     let gaps = 2.0 * shown.len().saturating_sub(1) as f32;
     let room = (rect.width - gaps).max(0.0);
-    let mut x = rect.x;
+    let mut rest = rect;
     for part in shown {
         let width = (part.amount / total * room).max(2.0);
-        let piece = Rect::new(x, rect.y, width.min(rect.right() - x), rect.height);
-        panel(ui, piece, part.color, [0.0; 4], rect.height / 2.0);
-        x += width + 2.0;
+        let (piece, after) = rest.split_left(width, 2.0);
+        fill_box(ui, piece, part.color, [0.0; 4], rect.height / 2.0);
+        rest = after;
     }
 }
 
@@ -466,33 +490,30 @@ impl StatGrid {
     /// Draws the surface and the hairlines between cells whose contents
     /// are `heights` tall; returns where each cell's content goes, in
     /// their order.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, heights: &[f32]) -> Vec<Rect> {
-        Surface::new().show(ui, rect);
-        let columns = self.columns(rect.width, heights.len());
-        let cell_width = rect.width / columns as f32;
+    pub fn show(&self, ui: &mut Ui, area: Area, heights: &[f32]) -> Vec<Area> {
+        let mut area = Surface::new().show(ui, area);
+        let columns = self.columns(area.width(), heights.len());
         let mut cells = Vec::with_capacity(heights.len());
-        let mut y = rect.y;
         for (r, (row, height)) in heights
             .chunks(columns)
-            .zip(self.rows(rect.width, heights))
+            .zip(self.rows(area.width(), heights))
             .enumerate()
         {
-            if r > 0 {
-                divider(ui, Rect::new(rect.x, y, rect.width, 1.0));
-            }
-            for c in 0..row.len() {
-                let x = rect.x + c as f32 * cell_width;
-                if c > 0 {
-                    divider(ui, Rect::new(x, y + 14.0, 1.0, height - 28.0));
+            let line = area.take_at_most(Side::Top, height, 0.0);
+            let cell_width = line.width() / columns as f32;
+            // The hairlines over it and between its cells.
+            line.canvas(ui, |ui, rect| {
+                if r > 0 {
+                    hairline(ui, rect.split_top(1.0, 0.0).0);
                 }
-                cells.push(Rect::new(
-                    x + Self::PAD.0,
-                    y + Self::PAD.1,
-                    cell_width - 2.0 * Self::PAD.0,
-                    height - 2.0 * Self::PAD.1,
-                ));
+                for c in 1..row.len() {
+                    let x = rect.split_left(c as f32 * cell_width, 0.0).1;
+                    hairline(ui, band(x.split_left(1.0, 0.0).0, rect.y + 14.0, height - 28.0));
+                }
+            });
+            for cell in line.even(Axis::Horizontal, columns, 0.0).into_iter().take(row.len()) {
+                cells.push(cell.inset(Insets::symmetric(Self::PAD.0, Self::PAD.1)));
             }
-            y += height;
         }
         cells
     }
@@ -512,19 +533,18 @@ impl<'a> Breadcrumbs<'a> {
         Self { items }
     }
 
-    /// Draws them along `rect`; returns the one the reader picks.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect) -> Option<usize> {
+    /// Draws them along `area`; returns the one the reader picks.
+    pub fn show(&self, ui: &mut Ui, id: &str, mut area: Area) -> Option<usize> {
         let label = Label::new().size(13.0).weight(500);
         let palette = ui.theme.palette;
         let mut picked = None;
-        let mut x = rect.x;
         for (i, item) in self.items.iter().enumerate() {
-            if x >= rect.right() - 12.0 {
+            if area.width() <= 12.0 {
                 break;
             }
-            let width = label.width(ui, item).min(rect.right() - x);
-            let place = Rect::new(x, rect.y, width, rect.height);
-            let response = ui.interact(&format!("{id}.{i}"), place);
+            let width = label.width(ui, item).min(area.width());
+            let place = area.take_at_most(Side::Left, width, 4.0);
+            let response = place.canvas(ui, |ui, rect| ui.interact(&format!("{id}.{i}"), rect));
             if response.hovered {
                 ui.set_cursor(CursorIcon::Pointer);
             }
@@ -537,10 +557,11 @@ impl<'a> Breadcrumbs<'a> {
             if response.clicked {
                 picked = Some(i);
             }
-            x += width + 4.0;
-            let chevron = Rect::new(x, rect.y, 14.0, rect.height).center_vertically(14.0);
-            Icon::ChevronRight.paint(ui, chevron, with_alpha(palette.muted, 0.7));
-            x += 18.0;
+            let chevron = area.take_at_most(Side::Left, 14.0, 4.0);
+            let ink = with_alpha(palette.muted, 0.7);
+            chevron.show(ui, |ui, rect| {
+                Icon::ChevronRight.paint(ui, rect.center_vertically(14.0), ink)
+            });
         }
         picked
     }
@@ -592,40 +613,36 @@ impl<'a> TabBar<'a> {
             .collect()
     }
 
-    /// Draws the tabs along `rect`; `selected` changes (and the response
+    /// Draws the tabs along `area`; `selected` changes (and the response
     /// says so) when the reader picks another.
     pub fn show(
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         selected: &mut usize,
         state: &mut TabBarState,
     ) -> Response {
         let palette = ui.theme.palette;
         let widths = self.widths(ui);
-        let overflow = (widths.iter().sum::<f32>() - rect.width).max(0.0);
+        let total: f32 = widths.iter().sum();
+        let view = area.width();
+        let overflow = (total - view).max(0.0);
         state.scroll = state.scroll.clamp(0.0, overflow);
-        divider(ui, Rect::new(rect.x, rect.bottom() - 1.0, rect.width, 1.0));
+        area.canvas(ui, |ui, rect| hairline(ui, rect.split_bottom(1.0, 0.0).1));
         let mut response = Response::default();
         let mut held = false;
         let mut delta = 0.0;
         let mut chosen = None;
-        let scroll = state.scroll;
-        ui.with_clip(rect, |ui| {
-            let mut x = rect.x - scroll;
-            for (i, (label, width)) in self.labels.iter().zip(&widths).enumerate() {
-                let tab = Rect::new(x, rect.y, *width, rect.height);
-                x += width;
-                let left = tab.x.max(rect.x);
-                let right = tab.right().min(rect.right());
-                if right <= left {
-                    continue;
-                }
-                let r = ui.interact(
-                    &format!("{id}.{i}"),
-                    Rect::new(left, tab.y, right - left, tab.height),
-                );
+        let mut tabs = area.scrolled(Axis::Horizontal, total, state.scroll);
+        for (i, (label, width)) in self.labels.iter().zip(&widths).enumerate() {
+            let tab = tabs.take_at_most(Side::Left, *width, 0.0);
+            if tab.visible().width <= 0.0 {
+                continue;
+            }
+            let on = *selected == i;
+            tab.show(ui, |ui, tab| {
+                let r = ui.interact(&format!("{id}.{i}"), tab);
                 response.hovered |= r.hovered;
                 if r.hovered {
                     ui.set_cursor(CursorIcon::Pointer);
@@ -637,7 +654,6 @@ impl<'a> TabBar<'a> {
                 if r.clicked && !state.dragging {
                     chosen = Some(i);
                 }
-                let on = *selected == i;
                 let color = if on || r.hovered {
                     palette.text
                 } else {
@@ -648,17 +664,20 @@ impl<'a> TabBar<'a> {
                 } else {
                     Self::label()
                 };
-                look.color(color).align(TextAlign::Center).show(
+                look.color(color).align(TextAlign::Center).paint(
                     ui,
                     tab.split_bottom(2.0, 0.0).0,
                     label,
                 );
                 if on {
-                    let mark = Rect::new(tab.x + 8.0, tab.bottom() - 2.0, tab.width - 16.0, 2.0);
-                    panel(ui, mark, palette.accent, [0.0; 4], 1.0);
+                    let mark = tab
+                        .split_bottom(2.0, 0.0)
+                        .1
+                        .inset_by(Insets::symmetric(8.0, 0.0));
+                    fill_box(ui, mark, palette.accent, [0.0; 4], 1.0);
                 }
-            }
-        });
+            });
+        }
         // The press's own frame moves nothing: on a touch screen the
         // pointer jumps there from wherever the last touch ended.
         if held && state.held && overflow > 0.0 {
@@ -684,8 +703,8 @@ impl<'a> TabBar<'a> {
             let right = left + widths[i];
             if left - 24.0 < state.scroll {
                 state.scroll = (left - 24.0).max(0.0);
-            } else if right + 24.0 > state.scroll + rect.width {
-                state.scroll = (right + 24.0 - rect.width).min(overflow);
+            } else if right + 24.0 > state.scroll + view {
+                state.scroll = (right + 24.0 - view).min(overflow);
             }
         }
         response
@@ -725,64 +744,57 @@ impl<'a> Segmented<'a> {
         self.widths(ui).iter().sum::<f32>() + 2.0 * Self::INSET
     }
 
-    /// Draws it in `rect` (centred down it); `selected` changes, and the
+    /// Draws it in `area` (centred down it); `selected` changes, and the
     /// response says so, when the reader picks another option.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, selected: &mut usize) -> Response {
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, selected: &mut usize) -> Response {
         let palette = ui.theme.palette;
         let dark = is_dark(&palette);
-        let rect = rect.center_vertically(Self::HEIGHT);
+        let area = area.middle_band(Self::HEIGHT);
         let track = if dark { palette.raised } else { rgb(0xe9ebef) };
-        panel(ui, rect, track, [0.0; 4], 8.0);
+        area.canvas(ui, |ui, rect| fill_box(ui, rect, track, [0.0; 4], 8.0));
         let widths = self.widths(ui);
-        let natural: f32 = widths.iter().sum();
-        let room = rect.width - 2.0 * Self::INSET;
-        let stretch = if natural > 0.0 { room / natural } else { 1.0 };
+        let sizes: Vec<Size> = widths.iter().map(|w| Size::Fill(*w)).collect();
+        let places = area
+            .pad(Self::INSET)
+            .split(Axis::Horizontal, &sizes, 0.0)
+            .unwrap_or_default();
         let mut response = Response::default();
-        let mut x = rect.x + Self::INSET;
-        for (i, (option, width)) in self.options.iter().zip(widths).enumerate() {
-            let width = width * stretch;
-            let place = Rect::new(
-                x,
-                rect.y + Self::INSET,
-                width,
-                Self::HEIGHT - 2.0 * Self::INSET,
-            );
-            x += width;
-            let r = ui.interact(&format!("{id}.{i}"), place);
-            response.hovered |= r.hovered;
-            if r.hovered {
-                ui.set_cursor(CursorIcon::Pointer);
-            }
+        for (i, (option, place)) in self.options.iter().zip(places).enumerate() {
             let on = *selected == i;
-            if on {
-                if !dark {
-                    ui.shadow_box(
-                        Rect {
-                            y: place.y + 1.0,
-                            ..place
-                        },
-                        6.0,
-                        2.0,
-                        [0.06, 0.09, 0.18, 0.12],
-                    );
+            let r = place.show(ui, |ui, place| {
+                let r = ui.interact(&format!("{id}.{i}"), place);
+                if r.hovered {
+                    ui.set_cursor(CursorIcon::Pointer);
                 }
-                let fill = if dark { rgb(0x3f3f46) } else { rgb(0xffffff) };
-                panel(ui, place, fill, [0.0; 4], 6.0);
-            }
-            let color = if on || r.hovered {
-                palette.text
-            } else {
-                palette.muted
-            };
-            let look = if on {
-                Self::label().weight(600)
-            } else {
-                Self::label()
-            };
-            look.color(color)
-                .align(TextAlign::Center)
-                .ellipsis()
-                .show(ui, place, option);
+                if on {
+                    if !dark {
+                        ui.shadow_box(
+                            place.inset_by(Insets::new(0.0, 1.0, 0.0, -1.0)),
+                            6.0,
+                            2.0,
+                            [0.06, 0.09, 0.18, 0.12],
+                        );
+                    }
+                    let fill = if dark { rgb(0x3f3f46) } else { rgb(0xffffff) };
+                    fill_box(ui, place, fill, [0.0; 4], 6.0);
+                }
+                let color = if on || r.hovered {
+                    palette.text
+                } else {
+                    palette.muted
+                };
+                let look = if on {
+                    Self::label().weight(600)
+                } else {
+                    Self::label()
+                };
+                look.color(color)
+                    .align(TextAlign::Center)
+                    .ellipsis()
+                    .paint(ui, place, option);
+                r
+            });
+            response.hovered |= r.hovered;
             if r.clicked && !on {
                 *selected = i;
                 response.changed = true;
@@ -955,54 +967,56 @@ impl<'a> LinkList<'a> {
         }
     }
 
-    /// Draws the list in `rect`; returns the row the reader picks.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect) -> Option<usize> {
-        Surface::new().show(ui, rect);
+    /// Draws the list in `area`; returns the row the reader picks.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area) -> Option<usize> {
+        let mut area = Surface::new().show(ui, area);
         let palette = ui.theme.palette;
-        let columns = self.columns(ui, rect.width);
+        let full = area.width();
+        let columns = self.columns(ui, full);
         let captions = self.captions();
-        let mut y = rect.y;
         let mut picked = None;
         if let Some(widths) = &columns {
-            let mut right = rect.right() - Self::PAD - Self::CHEVRON - 12.0;
+            let mut header = area.take_at_most(Side::Top, Self::HEADER, 0.0);
+            header.canvas(ui, |ui, rect| hairline(ui, rect.split_bottom(1.0, 0.0).1));
+            header.skip(Side::Right, Self::PAD + Self::CHEVRON + 12.0);
             for (caption, width) in captions.iter().zip(widths).rev() {
-                let place = Rect::new(right - width, y, *width, Self::HEADER);
+                let place = header.take_at_most(Side::Right, *width, 0.0);
                 Self::caption()
                     .align(TextAlign::Right)
                     .show(ui, place, caption);
-                right -= width;
             }
-            y += Self::HEADER;
-            divider(ui, Rect::new(rect.x, y - 1.0, rect.width, 1.0));
         }
         for (i, row) in self.rows.iter().enumerate() {
             let height = match columns {
                 Some(_) => Self::WIDE_ROW,
-                None => self.narrow_row(ui, row, rect.width),
+                None => self.narrow_row(ui, row, full),
             };
-            let place = Rect::new(rect.x, y, rect.width, height);
-            if i > 0 {
-                divider(
-                    ui,
-                    Rect::new(rect.x + Self::PAD, y, rect.width - 2.0 * Self::PAD, 1.0),
-                );
-            }
-            let mut hovered = false;
-            if row.link {
-                let r = ui.interact(&format!("{id}.{i}"), place);
-                hovered = r.hovered;
-                if hovered {
-                    ui.set_cursor(CursorIcon::Pointer);
-                    // The first and last rows keep the surface's corners.
-                    let wash = place.inset_by(crate::Insets::symmetric(1.0, 1.0));
-                    panel(ui, wash, with_alpha(palette.text, 0.03), [0.0; 4], 10.0);
+            let place = area.take_at_most(Side::Top, height, 0.0);
+            let hovered = place.canvas(ui, |ui, place| {
+                if i > 0 {
+                    hairline(
+                        ui,
+                        place.split_top(1.0, 0.0).0.inset_by(Insets::symmetric(Self::PAD, 0.0)),
+                    );
                 }
-                if r.clicked {
-                    picked = Some(i);
+                let mut hovered = false;
+                if row.link {
+                    let r = ui.interact(&format!("{id}.{i}"), place);
+                    hovered = r.hovered;
+                    if hovered {
+                        ui.set_cursor(CursorIcon::Pointer);
+                        // The first and last rows keep the surface's corners.
+                        let wash = place.inset_by(Insets::symmetric(1.0, 1.0));
+                        fill_box(ui, wash, with_alpha(palette.text, 0.03), [0.0; 4], 10.0);
+                    }
+                    if r.clicked {
+                        picked = Some(i);
+                    }
                 }
-            }
-            let inner = place.inset_by(crate::Insets::symmetric(Self::PAD, 0.0));
-            let (body, chevron) = inner.split_right(Self::CHEVRON, 12.0);
+                hovered
+            });
+            let mut body = place.inset(Insets::symmetric(Self::PAD, 0.0));
+            let chevron = body.take_at_most(Side::Right, Self::CHEVRON, 12.0);
             if row.link {
                 let color = if hovered {
                     palette.text
@@ -1010,23 +1024,21 @@ impl<'a> LinkList<'a> {
                     with_alpha(palette.muted, 0.8)
                 };
                 let top = match columns {
-                    Some(_) => chevron.center_vertically(Self::CHEVRON),
-                    None => Rect::new(
-                        chevron.x,
-                        place.y + 14.0 + 3.0,
-                        Self::CHEVRON,
-                        Self::CHEVRON,
-                    ),
+                    Some(_) => chevron.middle_band(Self::CHEVRON),
+                    None => {
+                        let mut column = chevron;
+                        column.skip(Side::Top, 14.0 + 3.0);
+                        column.take_at_most(Side::Top, Self::CHEVRON, 0.0)
+                    }
                 };
-                Icon::ChevronRight.paint(ui, top, color);
+                top.show(ui, |ui, top| Icon::ChevronRight.paint(ui, top, color));
             }
             match &columns {
                 Some(widths) => {
                     let total: f32 = widths.iter().sum();
-                    let (left, mut figures) = body.split_right(total, 12.0);
+                    let mut figures = body.take_at_most(Side::Right, total, 12.0);
                     let lines = if row.subtitle.is_some() { 40.0 } else { 22.0 };
-                    let mut text = left.center_vertically(lines);
-                    text = self.lead(ui, text, row);
+                    let text = self.lead(ui, body.middle_band(lines), row);
                     if let Some(subtitle) = &row.subtitle {
                         Label::muted()
                             .size(12.0)
@@ -1034,8 +1046,7 @@ impl<'a> LinkList<'a> {
                             .show(ui, text, subtitle);
                     }
                     for (caption, width) in captions.iter().zip(widths) {
-                        let (cell, rest) = figures.split_left(*width, 0.0);
-                        figures = rest;
+                        let cell = figures.take_at_most(Side::Left, *width, 0.0);
                         let figure = row
                             .figures
                             .iter()
@@ -1052,61 +1063,73 @@ impl<'a> LinkList<'a> {
                     }
                 }
                 None => {
-                    let text = Rect::new(body.x, place.y + 14.0, body.width, height - 28.0);
-                    let rest = self.lead(ui, text, row);
-                    let mut top = rest.y;
+                    let text = body.inset(Insets::new(0.0, 14.0, 0.0, 14.0));
+                    let mut rest = self.lead(ui, text, row);
                     if let Some(subtitle) = &row.subtitle {
                         Label::muted().size(12.0).ellipsis().show(
                             ui,
-                            Rect::new(rest.x, top, rest.width, 18.0),
+                            rest.take_at_most(Side::Top, 18.0, 0.0),
                             subtitle,
                         );
-                        top += 18.0;
                     }
                     if !row.figures.is_empty() {
-                        top += 10.0;
-                        let width = Self::narrow_width(row, rect.width);
-                        let (cells, _) = self.narrow_cells(ui, row, width);
+                        rest.skip(Side::Top, 10.0);
+                        let width = Self::narrow_width(row, full);
+                        let (cells, lines) = self.narrow_cells(ui, row, width);
                         let half = width / 2.0;
+                        let mut slots: Vec<Option<Area>> = Vec::new();
+                        for line in 0..lines {
+                            let mut band = rest.take_at_most(Side::Top, Self::FIGURE, 0.0);
+                            let paired = cells.iter().any(|&(l, right)| l == line && right);
+                            let left = if paired {
+                                band.take_at_most(Side::Left, half, 0.0)
+                            } else {
+                                band.take_at_most(Side::Left, band.width(), 0.0)
+                            };
+                            slots.push(Some(left));
+                            slots.push(paired.then_some(band));
+                        }
                         for ((caption, figure), (line, right)) in row.figures.iter().zip(cells) {
-                            let x = rest.x + if right { half } else { 0.0 };
-                            let y = top + line as f32 * Self::FIGURE;
-                            let cell = Rect::new(x, y, rest.right() - x, Self::FIGURE);
-                            let (over, under) = cell.split_top(16.0, 0.0);
+                            let Some(mut cell) = slots
+                                .get_mut(line * 2 + usize::from(right))
+                                .and_then(Option::take)
+                            else {
+                                continue;
+                            };
+                            let over = cell.take_at_most(Side::Top, 16.0, 0.0);
                             Self::caption().ellipsis().show(ui, over, caption);
                             Self::figure().ellipsis().show(
                                 ui,
-                                under.split_top(18.0, 0.0).0,
+                                cell.take_at_most(Side::Top, 18.0, 0.0),
                                 figure,
                             );
                         }
                     }
                 }
             }
-            y += height;
         }
         picked
     }
 
-    /// The row's color dot and title along the top of `rect`; returns the
+    /// The row's color dot and title along the top of `area`; returns the
     /// rest under them, from where the title starts.
-    fn lead(&self, ui: &mut Ui, rect: Rect, row: &ListRow) -> Rect {
-        let (top, rest) = rect.split_top(22.0, 0.0);
-        let mut title = top;
+    fn lead(&self, ui: &mut Ui, mut area: Area, row: &ListRow) -> Area {
+        let mut title = area.take_at_most(Side::Top, 22.0, 0.0);
         let mut indent = 0.0;
         if let Some(color) = row.color {
-            let (mark, words) = title.split_left(8.0, 10.0);
-            vector::circle(
-                ui,
-                Point::new(mark.x + 4.0, mark.y + mark.height / 2.0),
-                4.0,
-                color,
-            );
-            title = words;
+            let mark = title.take_at_most(Side::Left, 8.0, 10.0);
+            mark.show(ui, |ui, mark| {
+                vector::circle(
+                    ui,
+                    Point::new(mark.x + 4.0, mark.y + mark.height / 2.0),
+                    4.0,
+                    color,
+                )
+            });
             indent = 18.0;
         }
         Self::title().ellipsis().show(ui, title, &row.title);
-        Rect::new(rect.x + indent, rest.y, rect.width - indent, rest.height)
+        area.inset(Insets::new(indent, 0.0, 0.0, 0.0))
     }
 }
 
@@ -1186,53 +1209,43 @@ impl<'a> PropertyList<'a> {
         title + rows + 6.0
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
-        Surface::new().show(ui, rect);
-        let inner = rect.inset_by(crate::Insets::symmetric(Self::PAD, 0.0));
-        let mut y = rect.y + 6.0;
+    pub fn show(&self, ui: &mut Ui, area: Area) {
+        let mut area = Surface::new().show(ui, area);
+        let laid = self.laid(ui, area.width());
         if let Some(title) = self.title {
-            let mut place = Rect::new(inner.x, rect.y, inner.width, Self::TITLE);
+            let heading = area.take_at_most(Side::Top, Self::TITLE, 0.0);
+            heading.canvas(ui, |ui, rect| hairline(ui, rect.split_bottom(1.0, 0.0).1));
+            let mut place = heading.inset(Insets::symmetric(Self::PAD, 0.0));
             if let Some(color) = self.color {
-                let (mark, words) = place.split_left(8.0, 10.0);
-                vector::circle(
-                    ui,
-                    Point::new(mark.x + 4.0, mark.y + mark.height / 2.0),
-                    4.0,
-                    color,
-                );
-                place = words;
+                let mark = place.take_at_most(Side::Left, 8.0, 10.0);
+                mark.show(ui, |ui, mark| {
+                    vector::circle(
+                        ui,
+                        Point::new(mark.x + 4.0, mark.y + mark.height / 2.0),
+                        4.0,
+                        color,
+                    )
+                });
             }
             Label::heading(15.0).ellipsis().show(ui, place, title);
-            y = rect.y + Self::TITLE;
-            divider(ui, Rect::new(rect.x, y - 1.0, rect.width, 1.0));
+        } else {
+            area.skip(Side::Top, 6.0);
         }
-        for (i, ((caption, _), (width, lines))) in
-            self.rows.iter().zip(self.laid(ui, rect.width)).enumerate()
-        {
-            if i > 0 {
-                divider(ui, Rect::new(inner.x, y, inner.width, 1.0));
-            }
+        let mut inner = area.inset(Insets::symmetric(Self::PAD, 0.0));
+        for (i, ((caption, _), (width, lines))) in self.rows.iter().zip(laid).enumerate() {
             let height = lines.len() as f32 * Self::LINE + 2.0 * Self::ROW_PAD;
-            let row = Rect::new(
-                inner.x,
-                y + Self::ROW_PAD,
-                inner.width,
-                height - 2.0 * Self::ROW_PAD,
-            );
-            let (left, right) = row.split_left(width, 0.0);
+            let row = inner.take_at_most(Side::Top, height, 0.0);
+            if i > 0 {
+                row.canvas(ui, |ui, rect| hairline(ui, rect.split_top(1.0, 0.0).0));
+            }
+            let mut row = row.inset(Insets::symmetric(0.0, Self::ROW_PAD));
+            let mut left = row.take_at_most(Side::Left, width, 0.0);
             Self::caption()
                 .ellipsis()
-                .show(ui, left.split_top(Self::LINE, 0.0).0, caption);
-            for (k, line) in lines.iter().enumerate() {
-                let place = Rect::new(
-                    right.x,
-                    right.y + k as f32 * Self::LINE,
-                    right.width,
-                    Self::LINE,
-                );
-                Self::value().show(ui, place, line);
+                .show(ui, left.take_at_most(Side::Top, Self::LINE, 0.0), caption);
+            for line in &lines {
+                Self::value().show(ui, row.take_at_most(Side::Top, Self::LINE, 0.0), line);
             }
-            y += height;
         }
     }
 }
@@ -1262,7 +1275,7 @@ mod tests {
         TabBar::new(&TABS).show(
             ui,
             "tabs",
-            Rect::new(0.0, 0.0, 240.0, 42.0),
+            Area::root(Rect::new(0.0, 0.0, 240.0, 42.0)),
             selected,
             state,
         );
@@ -1353,7 +1366,7 @@ mod tests {
             viewport: Some(Rect::new(0.0, 0.0, 800.0, 2000.0)),
             ..Default::default()
         });
-        stat.show(&mut ui, rect);
+        stat.show(&mut ui, Area::root(rect));
         let commands = ui.commands.clone();
         let _ = ui.end();
         commands

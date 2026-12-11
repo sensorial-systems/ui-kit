@@ -26,14 +26,14 @@
 //! playhead. Nothing else is needed to make a new parameter animatable.
 
 use super::button::{Button, ButtonVariant};
-use super::card::panel;
+use super::card::fill_box;
 use super::input::NumberField;
 use super::menu::{Menu, MenuItem, MenuState};
 use super::theme::{with_alpha, DANGER, INFO, SUCCESS, WARNING};
 use super::Label;
 use crate::icon::Icon;
 use crate::vector::{circle, line, polyline};
-use crate::{CursorIcon, Key, Stack, Strip, Ui};
+use crate::{Area, Axis, CursorIcon, Key, Side, Ui};
 use ui_kit_core::animation::{Animation, Handle, Interpolation, Keyframe, Track};
 use ui_kit_core::{Color, Point, Rect, TextAlign};
 
@@ -374,17 +374,17 @@ impl<'a> CurveEditor<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         animation: &mut Animation,
         state: &mut CurveEditorState,
         time: &mut f32,
     ) -> CurveEditorResponse {
         let p = ui.theme.palette;
         let mut response = CurveEditorResponse {
-            hovered: ui.pointer_over(rect),
+            hovered: ui.pointer_over(area.rect()),
             ..Default::default()
         };
-        panel(ui, rect, p.surface, p.border, 10.0);
+        area.canvas(ui, |ui, rect| fill_box(ui, rect, p.surface, p.border, 10.0));
 
         // A view left at its default, or one the duration has outgrown, is
         // put over the whole animation rather than drawn as a sliver.
@@ -412,21 +412,24 @@ impl<'a> CurveEditor<'a> {
             state.fitted = true;
         }
 
-        let inner = rect.inset(8.0);
-        let (toolbar, body) = inner.split_top(Self::toolbar_height(inner.width), 6.0);
+        let mut body = area.pad(8.0);
+        let inner = body.width();
+        let toolbar = body.take_at_most(Side::Top, Self::toolbar_height(inner), 6.0);
         // Beside the curves, or above them where both haven't room.
-        let (names, right) = if Self::stacked(inner.width) {
+        let mut names = if Self::stacked(inner) {
             let rows = animation.tracks.len().max(2);
-            body.split_top(Self::names_height(rows), 8.0)
+            body.take_at_most(Side::Top, Self::names_height(rows), 8.0)
         } else {
-            body.split_left(self.names, 8.0)
+            body.take_at_most(Side::Left, self.names, 8.0)
         };
-        let (ruler, plot) = right.split_top(RULER, 2.0);
-        let (heading, rows) = names.split_top(RULER, 2.0);
+        let ruler = body.take_at_most(Side::Top, RULER, 2.0);
+        let plot = body;
+        let heading = names.take_at_most(Side::Top, RULER, 2.0);
+        let rows = names;
 
         let map = Map {
             id,
-            rect: plot,
+            rect: plot.rect(),
             view: state.view,
         };
         response.changed |= self.toolbar(ui, id, toolbar, animation, state, *time);
@@ -435,8 +438,10 @@ impl<'a> CurveEditor<'a> {
         let listed = self.rows(ui, id, rows, animation, state, *time);
         response.changed |= listed.changed;
         response.removed = listed.removed;
-        response.scrubbed |= self.ruler(ui, ruler, &map, state, time);
-        self.plot(ui, &map, animation, state, time, &mut response);
+        response.scrubbed |= ruler.canvas(ui, |ui, rect| self.ruler(ui, rect, &map, state, time));
+        plot.canvas(ui, |ui, _| {
+            self.plot(ui, &map, animation, state, time, &mut response)
+        });
 
         // Delete acts on the selection wherever the pointer is, as long as
         // the editor is what was last pressed inside -- and as long as a
@@ -461,7 +466,7 @@ impl<'a> CurveEditor<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        mut area: Area,
         animation: &mut Animation,
         state: &mut CurveEditorState,
         time: f32,
@@ -478,20 +483,22 @@ impl<'a> CurveEditor<'a> {
         // One row: the modes, the key's fields, then the view controls. A
         // toolbar of three rows has them in that order, top to bottom: the
         // view controls first.
-        let (modes, fields, right) = if rect.height > TOOLBAR + 1.0 {
-            let (view, rest) = rect.split_top(TOOLBAR, 6.0);
-            let (modes, fields) = rest.split_top(TOOLBAR, 6.0);
-            (modes.split_left(240.0, 0.0).0, fields, view)
+        let (modes, fields, right) = if area.height() > TOOLBAR + 1.0 {
+            let view = area.take_at_most(Side::Top, TOOLBAR, 6.0);
+            let modes = area
+                .take_at_most(Side::Top, TOOLBAR, 6.0)
+                .take_at_most(Side::Left, 240.0, 0.0);
+            (modes, area, view)
         } else {
-            let (left, right) = rect.split_right(180.0 + readout.max(88.0), 8.0);
-            let (modes, fields) = left.split_left(240.0, 8.0);
-            (modes, fields, right)
+            let right = area.take_at_most(Side::Right, 180.0 + readout.max(88.0), 8.0);
+            let modes = area.take_at_most(Side::Left, 240.0, 8.0);
+            (modes, area, right)
         };
 
         // The interpolation of the selected key, which is the shape of the
         // segment leaving it.
         let current = selected.map(|(t, k)| animation.tracks[t].keys[k].interpolation);
-        let cells = modes.columns(Interpolation::ALL.len(), 4.0);
+        let cells = modes.even(Axis::Horizontal, Interpolation::ALL.len(), 4.0);
         for (mode, cell) in Interpolation::ALL.into_iter().zip(cells) {
             let chosen = current == Some(mode);
             let pressed = Button::new(mode.name())
@@ -512,8 +519,7 @@ impl<'a> CurveEditor<'a> {
         changed |= self.key_fields(ui, id, fields, animation, state);
 
         let mut bar = right;
-        let (snap, rest) = bar.split_left(58.0, 4.0);
-        bar = rest;
+        let snap = bar.take_at_most(Side::Left, 58.0, 4.0);
         if Button::new("Snap")
             .variant(if state.snap {
                 ButtonVariant::Selected
@@ -527,8 +533,7 @@ impl<'a> CurveEditor<'a> {
         {
             state.snap = !state.snap;
         }
-        let (fit, rest) = bar.split_left(46.0, 4.0);
-        bar = rest;
+        let fit = bar.take_at_most(Side::Left, 46.0, 4.0);
         if Button::new("Fit")
             .variant(ButtonVariant::Secondary)
             .font_size(11.0)
@@ -537,8 +542,9 @@ impl<'a> CurveEditor<'a> {
         {
             state.view = self.fitted(animation);
         }
-        let (out, rest) = bar.split_left(28.0, 4.0);
-        let (into, readout) = rest.split_left(28.0, 8.0);
+        let out = bar.take_at_most(Side::Left, 28.0, 4.0);
+        let into = bar.take_at_most(Side::Left, 28.0, 8.0);
+        let readout = bar;
         for (index, cell) in [out, into].into_iter().enumerate() {
             let icon = if index == 0 { Icon::Minus } else { Icon::Plus };
             if Button::icon_only(icon)
@@ -553,7 +559,7 @@ impl<'a> CurveEditor<'a> {
         // Where the whole moment doesn't fit, the time alone.
         let label = Label::muted().size(11.0).align(TextAlign::Right).ellipsis();
         let mut moment = self.moment(time);
-        if label.width(ui, &moment) > readout.width {
+        if label.width(ui, &moment) > readout.width() {
             moment = format!("{time:.2}s");
         }
         label.show(ui, readout, &moment);
@@ -576,21 +582,21 @@ impl<'a> CurveEditor<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         animation: &mut Animation,
         state: &mut CurveEditorState,
     ) -> bool {
         // What the toolbar has left after the modes and the view controls,
         // which on a narrow window is nothing at all.
         let pair = CAPTION + FIELD_GAP + FIELD;
-        if rect.width < pair {
+        if area.width() < pair {
             return false;
         }
         let Some((index, key)) = state.selected(animation) else {
             Label::muted()
                 .size(11.0)
                 .ellipsis()
-                .show(ui, rect, "Select a key to type its numbers");
+                .show(ui, area, "Select a key to type its numbers");
             return false;
         };
         let track = &animation.tracks[index];
@@ -599,8 +605,8 @@ impl<'a> CurveEditor<'a> {
         let at = track.keys[key];
         let (mut time, mut value) = (at.time, at.value);
 
-        let caption = |ui: &mut Ui, rect: Rect, text: &str| {
-            Label::muted().size(11.0).show(ui, rect, text);
+        let caption = |ui: &mut Ui, area: Area, text: &str| {
+            Label::muted().size(11.0).show(ui, area, text);
         };
         let number = |bounds: (f32, f32), decimals: u8| {
             NumberField::new(bounds.0, bounds.1)
@@ -609,28 +615,28 @@ impl<'a> CurveEditor<'a> {
                 .disabled(locked)
         };
 
-        let mut bar = Strip::row(rect, FIELD_GAP);
+        let mut bar = area;
         let unit_room = if unit.is_empty() { 0.0 } else { 20.0 };
         // The time only where both pairs fit: the value is the one a curve is
         // usually being told exactly.
-        if bar.remaining() >= pair * 2.0 + FIELD_GAP + unit_room {
-            caption(ui, bar.leading(CAPTION), "Time");
+        if bar.width() >= pair * 2.0 + FIELD_GAP + unit_room {
+            caption(ui, bar.take_at_most(Side::Left, CAPTION, FIELD_GAP), "Time");
             number((0.0, self.duration), TIME_DECIMALS).show(
                 ui,
                 &format!("{id}.selected.time"),
-                bar.leading(FIELD),
+                bar.take_at_most(Side::Left, FIELD, FIELD_GAP),
                 &mut time,
             );
         }
-        caption(ui, bar.leading(CAPTION), "Value");
+        caption(ui, bar.take_at_most(Side::Left, CAPTION, FIELD_GAP), "Value");
         number(range, decimals).show(
             ui,
             &format!("{id}.selected.value"),
-            bar.leading(FIELD),
+            bar.take_at_most(Side::Left, FIELD, FIELD_GAP),
             &mut value,
         );
         if unit_room > 0.0 {
-            caption(ui, bar.leading(unit_room), &unit);
+            caption(ui, bar.take_at_most(Side::Left, unit_room, FIELD_GAP), &unit);
         }
 
         if time == at.time && value == at.value {
@@ -645,13 +651,13 @@ impl<'a> CurveEditor<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         animation: &mut Animation,
         state: &mut CurveEditorState,
         time: f32,
     ) -> Option<String> {
         if self.options.is_empty() {
-            Label::muted().size(11.0).show(ui, rect, "Parameters");
+            Label::muted().size(11.0).show(ui, area, "Parameters");
             return None;
         }
         // Only what is not already a track: adding the same one twice would
@@ -669,9 +675,9 @@ impl<'a> CurveEditor<'a> {
         };
         let items = [MenuItem::new("add", label).with_children(children)];
         let chosen = Menu::horizontal(&items)
-            .widths(&[rect.width])
+            .widths(&[area.width()])
             .popup_width(220.0)
-            .show(ui, &format!("{id}.add"), rect, &mut state.menu)?;
+            .show(ui, &format!("{id}.add"), area, &mut state.menu)?;
         let option = self.options.iter().find(|option| option.id == chosen)?;
         let color = TRACK_COLORS[animation.tracks.len() % TRACK_COLORS.len()];
         let index = animation.add(option.track(self.snapped(time, state), color));
@@ -686,7 +692,7 @@ impl<'a> CurveEditor<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        mut area: Area,
         animation: &mut Animation,
         state: &mut CurveEditorState,
         time: f32,
@@ -696,7 +702,7 @@ impl<'a> CurveEditor<'a> {
         if animation.tracks.is_empty() {
             Label::muted().size(12.0).show(
                 ui,
-                rect.split_top(40.0, 0.0).0,
+                area.take_at_most(Side::Top, 40.0, 0.0),
                 if self.options.is_empty() {
                     "No tracks."
                 } else {
@@ -707,112 +713,108 @@ impl<'a> CurveEditor<'a> {
         }
         // The list scrolls when there are more tracks than rows to show them.
         let content = animation.tracks.len() as f32 * ROW;
-        let most = (content - rect.height).max(0.0);
-        if ui.take_scroll(rect).y != 0.0 {
+        let most = (content - area.height()).max(0.0);
+        if ui.take_scroll(area.rect()).y != 0.0 {
             state.scroll += ui.input().scroll.y;
         }
         state.scroll = state.scroll.clamp(0.0, most);
 
         let mut remove = None;
-        let scrolled = Rect {
-            y: rect.y - state.scroll,
-            ..rect
-        };
-        let mut stack = Stack::new(scrolled, 0.0);
+        let mut list = area.scrolled(Axis::Vertical, content, state.scroll);
         for index in 0..animation.tracks.len() {
-            let row = stack.row(ROW);
-            if !row.overlaps(rect) {
+            let row = list.take_at_most(Side::Top, ROW, 0.0);
+            if row.visible().height <= 0.0 {
                 continue;
             }
-            ui.with_clip(rect, |ui| {
-                let selected = state.track == Some(index);
-                if selected {
-                    panel(
+            let selected = state.track == Some(index);
+            if selected {
+                row.canvas(ui, |ui, row| {
+                    fill_box(
                         ui,
                         row.inset(1.0),
                         with_alpha(p.accent, 0.10),
                         [0.0; 4],
                         4.0,
-                    );
-                }
-                let (key, rest) = row.split_left(22.0, 2.0);
-                let (body, controls) = rest.split_right(44.0, 2.0);
-                let (name, value) = body.split_right(66.0, 4.0);
+                    )
+                });
+            }
+            let mut body = row;
+            let key = body.take_at_most(Side::Left, 22.0, 2.0);
+            let controls = body.take_at_most(Side::Right, 44.0, 2.0);
+            let value = body.take_at_most(Side::Right, 66.0, 4.0);
+            let name = body;
 
-                // The diamond keys the track here, or takes that key away
-                // again: the one gesture a curve editor is built around.
-                let here = animation.tracks[index].index_at(self.snapped(time, state));
-                let color = animation.tracks[index].color;
-                if Button::icon_only(if here.is_some() {
-                    Icon::Check
-                } else {
-                    Icon::Plus
-                })
+            // The diamond keys the track here, or takes that key away
+            // again: the one gesture a curve editor is built around.
+            let here = animation.tracks[index].index_at(self.snapped(time, state));
+            let color = animation.tracks[index].color;
+            if Button::icon_only(if here.is_some() {
+                Icon::Check
+            } else {
+                Icon::Plus
+            })
+            .variant(ButtonVariant::Text)
+            .font_size(11.0)
+            .show(ui, &format!("{id}.key.{index}"), key.middle_band(18.0))
+            .clicked
+            {
+                let at = self.snapped(time, state);
+                let track = &mut animation.tracks[index];
+                match here {
+                    Some(key) => {
+                        track.remove(key);
+                    }
+                    None => {
+                        let key = track.pin(at);
+                        state.track = Some(index);
+                        state.key = Some(key);
+                    }
+                }
+                listed.changed = true;
+            }
+
+            let row_id = format!("{id}.row.{index}");
+            if name.canvas(ui, |ui, rect| ui.interact(&row_id, rect)).clicked {
+                state.track = Some(index);
+                state.key = None;
+            }
+            let track = &animation.tracks[index];
+            Label::new()
+                .size(12.0)
+                .color(if track.visible { color } else { p.muted })
+                .ellipsis()
+                .show(ui, name, &track.name);
+            Label::muted().size(11.0).align(TextAlign::Right).show(
+                ui,
+                value,
+                &shown(track, track.value_at(time)),
+            );
+
+            let mut cells = controls.even(Axis::Horizontal, 2, 2.0).into_iter();
+            let (show_cell, drop_cell) = (cells.next().unwrap(), cells.next().unwrap());
+            let visible = track.visible;
+            if Button::icon_only(if visible { Icon::Circle } else { Icon::Dot })
                 .variant(ButtonVariant::Text)
-                .font_size(11.0)
                 .show(
                     ui,
-                    &format!("{id}.key.{index}"),
-                    key.center_vertically(18.0),
+                    &format!("{id}.visible.{index}"),
+                    show_cell.middle_band(18.0),
                 )
                 .clicked
-                {
-                    let at = self.snapped(time, state);
-                    let track = &mut animation.tracks[index];
-                    match here {
-                        Some(key) => {
-                            track.remove(key);
-                        }
-                        None => {
-                            let key = track.pin(at);
-                            state.track = Some(index);
-                            state.key = Some(key);
-                        }
-                    }
-                    listed.changed = true;
-                }
-
-                if ui.interact(&format!("{id}.row.{index}"), name).clicked {
-                    state.track = Some(index);
-                    state.key = None;
-                }
-                let track = &animation.tracks[index];
-                Label::new()
-                    .size(12.0)
-                    .color(if track.visible { color } else { p.muted })
-                    .ellipsis()
-                    .show(ui, name, &track.name);
-                Label::muted().size(11.0).align(TextAlign::Right).show(
+            {
+                animation.tracks[index].visible = !visible;
+            }
+            if Button::icon_only(Icon::Close)
+                .variant(ButtonVariant::Text)
+                .show(
                     ui,
-                    value,
-                    &shown(track, track.value_at(time)),
-                );
-
-                let cells = controls.columns(2, 2.0);
-                let visible = track.visible;
-                if Button::icon_only(if visible { Icon::Circle } else { Icon::Dot })
-                    .variant(ButtonVariant::Text)
-                    .show(
-                        ui,
-                        &format!("{id}.visible.{index}"),
-                        cells[0].center_vertically(18.0),
-                    )
-                    .clicked
-                {
-                    animation.tracks[index].visible = !visible;
-                }
-                if Button::icon_only(Icon::Close)
-                    .variant(ButtonVariant::Text)
-                    .show(
-                        ui,
-                        &format!("{id}.drop.{index}"),
-                        cells[1].center_vertically(18.0),
-                    )
-                    .clicked
-                {
-                    remove = Some(index);
-                }
-            });
+                    &format!("{id}.drop.{index}"),
+                    drop_cell.middle_band(18.0),
+                )
+                .clicked
+            {
+                remove = Some(index);
+            }
         }
         if let Some(index) = remove {
             listed.removed = Some(animation.tracks.remove(index).id);
@@ -857,7 +859,7 @@ impl<'a> CurveEditor<'a> {
             let room = if after.width >= width + 3.0 {
                 after.split_left(3.0, 0.0).1.split_left(width, 0.0).0
             } else {
-                label.align(ui_kit_core::TextAlign::Right).show(
+                label.align(ui_kit_core::TextAlign::Right).paint(
                     ui,
                     before.split_right(3.0, 0.0).0.split_right(width, 0.0).1,
                     &text,
@@ -865,7 +867,7 @@ impl<'a> CurveEditor<'a> {
                 at += step;
                 continue;
             };
-            label.show(ui, room, &text);
+            label.paint(ui, room, &text);
             at += step;
         }
 
@@ -888,7 +890,7 @@ impl<'a> CurveEditor<'a> {
 
         let x = plot.x + (*time - view.start) / view.span() * plot.width;
         if (plot.x..=plot.right()).contains(&x) {
-            panel(
+            fill_box(
                 ui,
                 Rect::new(x - 5.0, rect.bottom() - 7.0, 10.0, 7.0),
                 p.accent,
@@ -911,7 +913,7 @@ impl<'a> CurveEditor<'a> {
     ) {
         let rect = map.rect;
         let p = ui.theme.palette;
-        panel(ui, rect, with_alpha(p.background, 0.45), p.border, 6.0);
+        fill_box(ui, rect, with_alpha(p.background, 0.45), p.border, 6.0);
 
         // The value axis, in the selected track's own numbers where there is
         // one and as a share of each track's range where there is not. The
@@ -938,7 +940,7 @@ impl<'a> CurveEditor<'a> {
                 Some(track) => shown(track, at),
                 None => format!("{:.0}%", at * 100.0),
             };
-            Label::muted().size(10.0).show(
+            Label::muted().size(10.0).paint(
                 ui,
                 Rect::new(rect.x + 4.0, y - 12.0, 84.0, 12.0),
                 &text,
@@ -960,18 +962,16 @@ impl<'a> CurveEditor<'a> {
             at += step;
         }
 
-        ui.with_clip(rect, |ui| {
-            for index in 0..animation.tracks.len() {
-                if animation.tracks[index].visible {
-                    self.curve(
-                        ui,
-                        map,
-                        &animation.tracks[index],
-                        state.track == Some(index),
-                    );
-                }
+        for index in 0..animation.tracks.len() {
+            if animation.tracks[index].visible {
+                self.curve(
+                    ui,
+                    map,
+                    &animation.tracks[index],
+                    state.track == Some(index),
+                );
             }
-        });
+        }
 
         // Keys take the pointer before the tangents, the tangents before the
         // playhead and the playhead before the pan, so the smallest thing
@@ -1553,7 +1553,7 @@ mod tests {
         time: &mut f32,
     ) -> CurveEditorResponse {
         ui.begin(input);
-        let response = editor.show(ui, "curves", rect(), animation, state, time);
+        let response = editor.show(ui, "curves", Area::root(rect()), animation, state, time);
         ui.end();
         response
     }
@@ -2033,7 +2033,7 @@ mod tests {
         editor.show(
             &mut ui,
             "curves",
-            Rect::new(0.0, 0.0, 680.0, 220.0),
+            Area::root(Rect::new(0.0, 0.0, 680.0, 220.0)),
             &mut animation,
             &mut state,
             &mut 0.0,

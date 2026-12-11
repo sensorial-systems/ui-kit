@@ -1,10 +1,10 @@
 use super::button::{Button, ButtonVariant};
-use super::card::panel;
+use super::card::fill_box;
 use super::theme::{base, faded, on, with_alpha};
 use super::Label;
 use crate::icon::Icon;
 use crate::layout::{HorizontalAlignment, VerticalAlignment};
-use crate::{Response, Strip, Ui};
+use crate::{Area, Axis, Response, Side, Ui};
 use ui_kit_core::{Color, Rect, Style, TextAlign};
 
 /// A single-line text field with a placeholder.
@@ -28,7 +28,12 @@ impl<'a> TextInput<'a> {
     }
 
     /// Edit `value`; the response is `changed` when it was typed into.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, value: &mut String) -> Response {
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, value: &mut String) -> Response {
+        area.show(ui, |ui, rect| self.paint(ui, id, rect, value))
+    }
+
+    /// The field at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, id: &str, rect: Rect, value: &mut String) -> Response {
         let p = ui.theme.palette;
         let style = base(ui);
         ui.with_style(style, |ui| {
@@ -129,7 +134,12 @@ impl NumberField {
     }
 
     /// Edit `value`; the response is `changed` on the frame it was typed into.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, value: &mut f32) -> Response {
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, value: &mut f32) -> Response {
+        area.show(ui, |ui, rect| self.paint(ui, id, rect, value))
+    }
+
+    /// The field at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, id: &str, rect: Rect, value: &mut f32) -> Response {
         let p = ui.theme.palette;
         let style = self.style(ui);
         ui.with_style(style, |ui| {
@@ -179,7 +189,7 @@ impl<'a> Select<'a> {
     }
 
     /// Draw the closed select; `clicked` means it should open.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect) -> Response {
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area) -> Response {
         let button = Button::new(self.value)
             .variant(ButtonVariant::Outline)
             .trailing(Icon::ChevronDown)
@@ -188,7 +198,7 @@ impl<'a> Select<'a> {
             Some(size) => button.font_size(size),
             None => button,
         }
-        .show(ui, id, rect)
+        .show(ui, id, area)
     }
 }
 
@@ -207,17 +217,19 @@ pub struct Switch {
 fn toggle(
     ui: &mut Ui,
     id: &str,
-    rect: Rect,
+    area: Area,
     label: &str,
     value: &mut bool,
     disabled: bool,
     switch: bool,
 ) -> Response {
-    let mut response = if disabled {
-        Response::default()
-    } else {
-        ui.interact(id, rect)
-    };
+    let mut response = area.canvas(ui, |ui, rect| {
+        if disabled {
+            Response::default()
+        } else {
+            ui.interact(id, rect)
+        }
+    });
     if response.clicked {
         *value = !*value;
         response.changed = true;
@@ -226,10 +238,14 @@ fn toggle(
     let fade = if disabled { 0.5 } else { 1.0 };
     let color = faded(if *value { p.accent } else { p.border }, fade);
     let (width, height) = if switch { (40.0, 22.0) } else { (18.0, 18.0) };
-    let (control, text) = rect.split_left(width, 10.0);
-    let control = control.center_vertically(height);
+    let mut text = area;
+    let control = text.take_at_most(Side::Left, width, 10.0);
     let fill = if switch || *value { color } else { p.surface };
-    panel(
+    let on_value = *value;
+    control.show(ui, |ui, control| {
+    let control = control.center_vertically(height);
+    let value = &on_value;
+    fill_box(
         ui,
         control,
         fill,
@@ -248,10 +264,11 @@ fn toggle(
             VerticalAlignment::Center,
         );
         let knob_color = if *value { on(p.accent) } else { [1.0; 4] };
-        panel(ui, knob, faded(knob_color, fade), [0.0; 4], 8.0);
+        fill_box(ui, knob, faded(knob_color, fade), [0.0; 4], 8.0);
     } else if *value {
         Icon::Check.paint(ui, control.inset(2.0), faded(on(p.accent), fade));
     }
+    });
     Label::new()
         .color(faded(p.text, fade))
         .show(ui, text, label);
@@ -272,11 +289,11 @@ impl Checkbox {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         label: &str,
         value: &mut bool,
     ) -> Response {
-        toggle(ui, id, rect, label, value, self.disabled, false)
+        toggle(ui, id, area, label, value, self.disabled, false)
     }
 }
 
@@ -294,11 +311,11 @@ impl Switch {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         label: &str,
         value: &mut bool,
     ) -> Response {
-        toggle(ui, id, rect, label, value, self.disabled, true)
+        toggle(ui, id, area, label, value, self.disabled, true)
     }
 }
 
@@ -341,7 +358,14 @@ impl Slider {
         value.clamp(self.min.min(self.max), self.max.max(self.min))
     }
 
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, value: &mut f32) -> Response {
+    /// Draws the slider in `area`, its thumb's travel kept in from the ends
+    /// by half the thumb, so the thumb stays in the area at either end.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, value: &mut f32) -> Response {
+        area.show(ui, |ui, rect| self.paint(ui, id, rect, value))
+    }
+
+    /// The slider at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, id: &str, rect: Rect, value: &mut f32) -> Response {
         let mut response = if self.disabled {
             Response::default()
         } else {
@@ -350,7 +374,8 @@ impl Slider {
         let before = *value;
         if response.active {
             if let Some(pt) = ui.input().pointer {
-                let fraction = ((pt.x - rect.x) / rect.width.max(1.0)).clamp(0.0, 1.0);
+                let track = rect.inset_by(crate::Insets::symmetric(THUMB, 0.0));
+                let fraction = ((pt.x - track.x) / track.width.max(1.0)).clamp(0.0, 1.0);
                 *value = self.snap(self.min + fraction * (self.max - self.min));
             }
         }
@@ -370,35 +395,37 @@ impl Slider {
         } else {
             p.accent
         };
+        // The track runs the whole width; the thumb's centre travels it
+        // half a thumb in from either end, so the thumb stays in the area.
         let track = rect.center_vertically(6.0);
-        panel(ui, track, p.raised, p.border, 3.0);
-        panel(
-            ui,
-            Rect {
-                width: track.width * fraction,
-                ..track
-            },
-            accent,
-            [0.0; 4],
-            3.0,
-        );
-        let thumb = Rect::new(track.x + track.width * fraction, track.y + 3.0, 0.0, 0.0);
-        panel(
-            ui,
-            Rect::new(thumb.x - 7.0, thumb.y - 7.0, 14.0, 14.0),
-            accent,
-            [0.0; 4],
-            7.0,
-        );
+        let travel = (rect.width - 2.0 * THUMB).max(0.0);
+        fill_box(ui, track, p.raised, p.border, 3.0);
+        let (done, _) = track.split_left(THUMB + travel * fraction, 0.0);
+        fill_box(ui, done, accent, [0.0; 4], 3.0);
+        // The thumb, centred on where the filled part ends.
+        let (_, past) = rect.split_left(travel * fraction, 0.0);
+        let thumb = past
+            .split_left(2.0 * THUMB, 0.0)
+            .0
+            .center_vertically(2.0 * THUMB);
+        fill_box(ui, thumb, accent, [0.0; 4], THUMB);
         response
     }
 }
 
-/// A colour square that can be clicked, outlined when hovered.
-pub fn swatch(ui: &mut Ui, id: &str, rect: Rect, color: Color) -> Response {
+/// Half a [`Slider`]'s thumb: how far in from its area's ends its track is.
+const THUMB: f32 = 7.0;
+
+/// A colour square that can be clicked, outlined when hovered, filling `area`.
+pub fn swatch(ui: &mut Ui, id: &str, area: Area, color: Color) -> Response {
+    area.show(ui, |ui, rect| paint_swatch(ui, id, rect, color))
+}
+
+/// [`swatch`] at `rect`, inside the area being drawn.
+pub(crate) fn paint_swatch(ui: &mut Ui, id: &str, rect: Rect, color: Color) -> Response {
     let response = ui.interact(id, rect);
     let p = ui.theme.palette;
-    panel(
+    fill_box(
         ui,
         rect,
         color,
@@ -440,8 +467,8 @@ impl OtpInput {
     }
 
     /// Edit `value`, keeping only digits and at most `length` of them.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, value: &mut String) -> Response {
-        let mut response = ui.interact(id, rect);
+    pub fn show(&self, ui: &mut Ui, id: &str, mut area: Area, value: &mut String) -> Response {
+        let mut response = area.canvas(ui, |ui, rect| ui.interact(id, rect));
         let focused = ui.focused(id);
         let before = value.clone();
         if focused {
@@ -460,24 +487,26 @@ impl OtpInput {
         let p = ui.theme.palette;
         // Narrower than its cells want, they share what there is.
         let gaps = self.gap * self.length.saturating_sub(1) as f32;
-        let width = ((rect.width - gaps) / self.length.max(1) as f32).min(self.cell);
-        let mut cells = Strip::row(rect, self.gap);
-        for i in 0..self.length {
-            let cell = cells.leading(width);
+        let width = ((area.width() - gaps) / self.length.max(1) as f32).min(self.cell);
+        let used = width * self.length as f32 + gaps;
+        let row = area.take_at_most(Side::Left, used, 0.0);
+        for (i, cell) in row.even(Axis::Horizontal, self.length, self.gap).into_iter().enumerate() {
             let active = focused && i == value.chars().count().min(self.length - 1);
-            panel(
-                ui,
-                cell,
-                p.surface,
-                if active { p.accent } else { p.border },
-                8.0,
-            );
             let digit = value.chars().nth(i).map(String::from).unwrap_or_default();
-            Label::new()
-                .size(20.0)
-                .weight(500)
-                .align(TextAlign::Center)
-                .show(ui, cell, &digit);
+            cell.show(ui, |ui, cell| {
+                fill_box(
+                    ui,
+                    cell,
+                    p.surface,
+                    if active { p.accent } else { p.border },
+                    8.0,
+                );
+                Label::new()
+                    .size(20.0)
+                    .weight(500)
+                    .align(TextAlign::Center)
+                    .paint(ui, cell, &digit);
+            });
         }
         response
     }

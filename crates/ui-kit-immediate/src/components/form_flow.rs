@@ -3,8 +3,7 @@ use super::button::{Button, ButtonVariant};
 use super::feedback::ProgressBar;
 use super::input::{Checkbox, TextInput};
 use super::Label;
-use crate::{Insets, Stack, Strip, Ui};
-use ui_kit_core::Rect;
+use crate::{Area, Insets, Side, Ui};
 
 /// What a [`Question`] asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +134,7 @@ impl<'a> FormFlow<'a> {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         state: &mut FormFlowState,
     ) -> Option<FormFlowEvent> {
         if self.questions.is_empty() {
@@ -147,31 +146,36 @@ impl<'a> FormFlow<'a> {
         let position = asked.iter().position(|i| *i == state.step).unwrap_or(0);
         let question = &self.questions[state.step];
 
-        let mut column = Strip::column(rect.inset_by(Insets::new(24.0, 20.0, 24.0, 28.0)), 8.0);
+        let mut column = area.inset(Insets::new(24.0, 20.0, 24.0, 28.0));
         Label::heading(20.0).show(
             ui,
-            column.leading(52.0).split_left(450.0, 0.0).0,
+            column
+                .take_at_most(Side::Top, 52.0, 8.0)
+                .take_at_most(Side::Left, 450.0, 0.0),
             &question.title,
         );
         ProgressBar::new().show(
             ui,
-            column.leading(5.0),
+            column.take_at_most(Side::Top, 5.0, 8.0),
             (position + 1) as f32 / asked.len().max(1) as f32,
         );
-        let mut buttons = Strip::row(column.trailing(38.0), 0.0);
-        let (back, next) = (buttons.leading(110.0), buttons.trailing(150.0));
-        let mut body = Stack::new(column.rest(), 8.0);
+        let mut buttons = column.take_at_most(Side::Bottom, 38.0, 8.0);
+        let (back, next) = (
+            buttons.take_at_most(Side::Left, 110.0, 0.0),
+            buttons.take_at_most(Side::Right, 150.0, 0.0),
+        );
+        let mut body = column;
         let answer = &mut state.answers[state.step];
         match &question.kind {
             QuestionKind::Info => {
                 Label::muted()
                     .size(16.0)
-                    .show(ui, body.row(120.0), &question.description)
+                    .show(ui, body.take_at_most(Side::Top, 120.0, 8.0), &question.description)
             }
             QuestionKind::Single(options) => {
                 Label::muted()
                     .size(13.0)
-                    .show(ui, body.row(35.0), &question.description);
+                    .show(ui, body.take_at_most(Side::Top, 35.0, 8.0), &question.description);
                 for (i, option) in options.iter().enumerate() {
                     let chosen = *answer == Answer::Single(i);
                     if Button::new(option)
@@ -183,7 +187,7 @@ impl<'a> FormFlow<'a> {
                         .show(
                             ui,
                             &format!("{id}-{}-option-{i}", state.step),
-                            body.row(38.0),
+                            body.take_at_most(Side::Top, 38.0, 8.0),
                         )
                         .clicked
                     {
@@ -194,7 +198,7 @@ impl<'a> FormFlow<'a> {
             QuestionKind::Multiple(options) => {
                 Label::muted()
                     .size(13.0)
-                    .show(ui, body.row(42.0), &question.description);
+                    .show(ui, body.take_at_most(Side::Top, 42.0, 8.0), &question.description);
                 if !matches!(answer, Answer::Multiple(_)) {
                     *answer = Answer::Multiple(vec![false; options.len()]);
                 }
@@ -204,7 +208,7 @@ impl<'a> FormFlow<'a> {
                         Checkbox::new().show(
                             ui,
                             &format!("{id}-{}-check-{i}", state.step),
-                            body.row(36.0),
+                            body.take_at_most(Side::Top, 36.0, 8.0),
                             option,
                             &mut chosen[i],
                         );
@@ -214,7 +218,7 @@ impl<'a> FormFlow<'a> {
             QuestionKind::Text { placeholder } => {
                 Label::muted()
                     .size(13.0)
-                    .show(ui, body.row(48.0), &question.description);
+                    .show(ui, body.take_at_most(Side::Top, 48.0, 8.0), &question.description);
                 if !matches!(answer, Answer::Text(_)) {
                     *answer = Answer::Text(String::new());
                 }
@@ -222,7 +226,7 @@ impl<'a> FormFlow<'a> {
                     TextInput::new(placeholder).show(
                         ui,
                         &format!("{id}-{}-text", state.step),
-                        body.row(126.0),
+                        body.take_at_most(Side::Top, 126.0, 8.0),
                         text,
                     );
                 }

@@ -18,7 +18,7 @@ use super::Label;
 use crate::icon::Icon;
 use crate::svg::Svg;
 use crate::vector::circle;
-use crate::{CursorIcon, Insets, Response, Ui};
+use crate::{Area, CursorIcon, Insets, Response, Ui};
 use std::f32::consts::{PI, TAU};
 use ui_kit_core::{Point, Rect};
 
@@ -233,7 +233,13 @@ impl<'a> RadialMenu<'a> {
         items[k].enabled.then_some((ring, k))
     }
 
-    pub fn show(&self, ui: &mut Ui) -> RadialMenuResponse {
+    /// Draws the menu round its centre, held inside `area`: the room it's
+    /// given to pop up over (a float, or the part of the page it covers).
+    pub fn show(&self, ui: &mut Ui, area: Area) -> RadialMenuResponse {
+        area.show(ui, |ui, _| self.paint(ui))
+    }
+
+    fn paint(&self, ui: &mut Ui) -> RadialMenuResponse {
         let p = ui.theme.palette;
         let bands = self.bands();
         let radius = self.radius();
@@ -345,7 +351,7 @@ impl<'a> RadialMenu<'a> {
                         .color(faded(color, 0.9))
                         .centered()
                         .ellipsis()
-                        .show(ui, Rect::new(at.x - width * 0.5, y, width, label_height), item.label);
+                        .paint(ui, Rect::new(at.x - width * 0.5, y, width, label_height), item.label);
                 }
             }
         }

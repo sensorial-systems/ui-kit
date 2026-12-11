@@ -1,10 +1,10 @@
 use super::button::{Button, ButtonVariant};
-use super::card::panel;
+use super::card::fill_box;
 use super::theme::base;
 use crate::immediate::{RichTextPaint, TextNavigation};
 use crate::layout::{HorizontalAlignment, VerticalAlignment};
-use crate::{Insets, Strip, Ui};
-use ui_kit_core::{FormatAction, Rect, RichText, RichTextEditor, Style, TextAlign};
+use crate::{Area, Insets, Side, Ui};
+use ui_kit_core::{FormatAction, RichText, RichTextEditor, Style, TextAlign};
 
 /// What an [`EditableText`] needs to know about laid-out text to place the
 /// caret: which character is at a point, and which is a line above or below.
@@ -128,14 +128,17 @@ impl EditableText {
         &mut self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         metrics: &mut dyn RichTextMetrics,
         time: f32,
     ) {
         let p = ui.theme.palette;
-        panel(ui, rect, p.surface, p.border, 8.0);
+        area.canvas(ui, |ui, rect| fill_box(ui, rect, p.surface, p.border, 8.0));
         if !self.editing {
-            let response = ui.interact(&format!("{id}-preview"), rect.split_right(80.0, 0.0).0);
+            let mut preview = area;
+            let side = preview.take_at_most(Side::Right, 80.0, 0.0);
+            let response =
+                preview.canvas(ui, |ui, rect| ui.interact(&format!("{id}-preview"), rect));
             if response.clicked {
                 if time - self.last_click < 0.4 {
                     self.begin();
@@ -148,10 +151,10 @@ impl EditableText {
                 cursor: None,
                 anchor: 0,
             };
-            ui.with_style(style, |ui| {
-                ui.rich_text(rect.inset_by(Insets::new(12.0, 12.0, 80.0, 12.0)), paint)
-            });
-            let edit = rect.inset(12.0).align(
+            preview
+                .inset(Insets::new(12.0, 12.0, 0.0, 12.0))
+                .show(ui, |ui, rect| ui.with_style(style, |ui| ui.rich_text(rect, paint)));
+            let edit = side.inset(Insets::new(0.0, 12.0, 12.0, 0.0)).place_at_most(
                 58.0,
                 30.0,
                 HorizontalAlignment::Right,
@@ -168,25 +171,33 @@ impl EditableText {
         }
 
         // Two toolbars over the body, and the commit buttons under it.
-        let mut toolbars = Strip::column(rect.inset(8.0), 6.0);
-        let mut formats = Strip::row(toolbars.leading(30.0), 4.0);
+        let mut inner = area.pad(8.0);
+        let mut formats = inner.take_at_most(Side::Top, 30.0, 6.0);
         for (i, (label, action)) in FORMATS.iter().enumerate() {
             if Button::new(label)
                 .variant(ButtonVariant::Secondary)
                 .padding(2.0)
-                .show(ui, &format!("{id}-format-{i}"), formats.leading(44.0))
+                .show(
+                    ui,
+                    &format!("{id}-format-{i}"),
+                    formats.take_at_most(Side::Left, 44.0, 4.0),
+                )
                 .clicked
             {
                 self.draft.format(*action);
             }
         }
-        let mut tools = Strip::row(toolbars.leading(30.0), 4.0);
+        let mut tools = inner.take_at_most(Side::Top, 30.0, 6.0);
         for (i, label) in TOOLS.iter().enumerate() {
             if Button::new(label)
                 .variant(ButtonVariant::Secondary)
                 .padding(3.0)
                 .font_size(13.0)
-                .show(ui, &format!("{id}-tool-{i}"), tools.leading(62.0))
+                .show(
+                    ui,
+                    &format!("{id}-tool-{i}"),
+                    tools.take_at_most(Side::Left, 62.0, 4.0),
+                )
                 .clicked
             {
                 match i {
@@ -200,18 +211,18 @@ impl EditableText {
                 }
             }
         }
-        let body = rect.inset_by(Insets::new(12.0, 88.0, 12.0, 52.0));
-        let mut commit = Strip::row(
-            rect.inset_by(Insets::new(12.0, 0.0, 14.0, 12.0))
-                .split_bottom(30.0, 0.0)
-                .1,
-            10.0,
-        );
-        let save = commit.trailing(80.0);
-        let cancel = commit.trailing(80.0);
+        // The commit buttons under the body, at its right.
+        inner.skip(Side::Bottom, 4.0);
+        let mut commit = inner
+            .take_at_most(Side::Bottom, 30.0, 0.0)
+            .inset(Insets::new(4.0, 0.0, 6.0, 0.0));
+        let save = commit.take_at_most(Side::Right, 80.0, 10.0);
+        let cancel = commit.take_at_most(Side::Right, 80.0, 10.0);
+        let body_area = inner.inset(Insets::new(4.0, 14.0, 4.0, 10.0));
+        let body = body_area.rect();
 
         let body_id = format!("{id}-body");
-        let response = ui.interact(&body_id, body);
+        let response = body_area.canvas(ui, |ui, body| ui.interact(&body_id, body));
         if self.just_opened {
             ui.request_focus(&body_id);
             self.just_opened = false;
@@ -315,7 +326,7 @@ impl EditableText {
             cursor: owns_focus.then_some(self.draft.cursor),
             anchor: self.draft.anchor,
         };
-        ui.with_style(style, |ui| ui.rich_text(body, paint));
+        body_area.show(ui, |ui, body| ui.with_style(style, |ui| ui.rich_text(body, paint)));
         if Button::new("Cancel")
             .variant(ButtonVariant::Outline)
             .show(ui, &format!("{id}-cancel"), cancel)

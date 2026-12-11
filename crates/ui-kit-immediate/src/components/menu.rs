@@ -1,11 +1,12 @@
 //! Menus: a bar or list of items whose children open as cascading popups,
 //! and a [`Select`](super::Select)-style dropdown of choices.
 use super::button::{Button, ButtonVariant};
-use super::card::{panel, popup_surface};
+use super::card::{fill_box, paint_popup_surface};
 use super::side_scroll::SideScroll;
 use crate::icon::Icon;
-use crate::{Area, Insets, Key, Layer, Stack, Strip, Ui};
-use ui_kit_core::{Point, Rect};
+use super::popup::{self, SHADOW};
+use super::with_handle;
+use crate::{Area, Insets, Key, Layer, Placement, Side, Ui};
 
 /// How tall a menu bar's items are, and how far a bar's scrollbar keeps
 /// from its bottom.
@@ -69,7 +70,6 @@ const ROW_GAP: f32 = 4.0;
 const PADDING: f32 = 6.0;
 /// How far a popup sits from what opened it.
 const OFFSET: f32 = 4.0;
-const MARGIN: f32 = super::popup::MARGIN;
 
 /// How tall a popup of `rows` rows is.
 pub fn popup_height(rows: usize) -> f32 {
@@ -83,7 +83,6 @@ fn popup_height_with(rows: usize, row: f32) -> f32 {
 /// The text size a popup row is made for.
 const ROW_FONT: f32 = 14.0;
 
-use super::popup::{keep_inside, viewport};
 
 /// A menu bar or list whose items open their children in cascading popups.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,7 +131,8 @@ impl<'a> Menu<'a> {
                     .sum::<f32>()
                     + (self.items.len().saturating_sub(1)) as f32 * 6.0
             }
-            MenuLayout::Vertical => popup_height(self.items.len()),
+            // A list's rows are as tall as a bar's items, not a popup's.
+            MenuLayout::Vertical => popup_height_with(self.items.len(), BAR_HEIGHT),
         }
     }
 
@@ -154,92 +154,104 @@ impl<'a> Menu<'a> {
         }
         let item = &self.items[index];
         let label = Button::new(&item.label).variant(ButtonVariant::Text);
-        let style = label.style(ui, Rect::default());
+        let style = label.style_for(ui, 0.0);
         ui.fit_text(&item.label, &style) + if item.children.is_empty() { 0.0 } else { 22.0 }
     }
 
-    /// Draw the menu in `rect` and its open popups over everything else.
+    /// Draw the menu in `area` and its open popups over everything else.
     /// Returns the id of the leaf chosen this frame.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, state: &mut MenuState) -> Option<String> {
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, state: &mut MenuState) -> Option<String> {
         let p = ui.theme.palette;
-        panel(ui, rect, p.surface, p.border, 8.0);
+        let (area, handle) = with_handle(area);
+        let rect = area.rect();
+        area.canvas(ui, |ui, rect| fill_box(ui, rect, p.surface, p.border, 8.0));
         let mut chosen = None;
         let mut hit_areas = vec![rect];
-        // The top-level items, and where each one's children open.
+        // Where each top-level item's children open: beside it.
         let mut anchors = Vec::with_capacity(self.items.len());
         let vertical = self.layout == MenuLayout::Vertical;
         // A bar too narrow for its items scrolls sideways rather than
         // squeeze the last ones out; the scroll is kept under its id.
         let extent = self.extent(ui);
         let scrolls = !vertical && extent > rect.width + 0.5;
-        let mut view = Area::root(if scrolls {
-            rect.inset_by(Insets::new(0.0, 0.0, 0.0, BAR_MARGIN))
+        let mut view = if scrolls {
+            area.inset(Insets::new(0.0, 0.0, 0.0, BAR_MARGIN))
         } else {
-            rect
-        });
+            area
+        };
         let bar = scrolls.then(|| SideScroll::take_bar(&mut view)).flatten();
         let room = view.rect();
         let content = if scrolls { extent } else { room.width };
         let key = format!("{id}-scroll");
         let mut scroll: SideScroll = ui.data(&key).unwrap_or_default();
         scroll.follow(ui, room, content);
-        let bar_rect = scroll.content(&view, content).rect();
-        let mut row = Strip::row(bar_rect, 6.0);
-        let mut column = Stack::new(rect.inset_by(Insets::symmetric(0.0, PADDING)), ROW_GAP);
-        view.canvas(ui, |ui, _| {
-            for (i, item) in self.items.iter().enumerate() {
-                let slot = if vertical {
-                    column.row(38.0)
+        // A list's rows down the view; a bar's items along what scrolls
+        // through it, the view kept for the scrollbar's drag.
+        let (mut slots, view) = if vertical {
+            (view.inset(Insets::symmetric(0.0, PADDING)), None)
+        } else {
+            (scroll.content(&view, content), Some(view))
+        };
+        for (i, item) in self.items.iter().enumerate() {
+            let slot = if vertical {
+                slots.take_at_most(Side::Top, BAR_HEIGHT, ROW_GAP)
+            } else {
+                slots.take_at_most(Side::Left, self.item_width(ui, i), 6.0)
+            };
+            let at = slot.rect();
+            let open = state.open.first() == Some(&i);
+            let mut button = Button::new(&item.label)
+                .variant(if open {
+                    ButtonVariant::Secondary
                 } else {
-                    row.leading(self.item_width(ui, i))
-                };
-                let open = state.open.first() == Some(&i);
-                let mut button = Button::new(&item.label)
-                    .variant(if open {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Text
-                    })
-                    .align(if vertical {
-                        ui_kit_core::TextAlign::Left
-                    } else {
-                        ui_kit_core::TextAlign::Center
-                    });
-                if !item.children.is_empty() {
-                    button = button.trailing(if vertical {
-                        Icon::ChevronRight
-                    } else {
-                        Icon::ChevronDown
-                    });
-                }
-                let response = button.show(ui, &format!("{id}-{i}"), slot);
-                if response.clicked {
-                    if item.children.is_empty() {
-                        chosen = Some(item.id.clone());
-                        state.close();
-                    } else if open {
-                        state.close();
-                    } else {
-                        state.open = vec![i];
-                    }
-                } else if response.hovered && state.is_open() && !open && !item.children.is_empty() {
-                    // Moving along an open menu bar follows the pointer.
-                    state.open = vec![i];
-                }
-                anchors.push(if vertical {
-                    Point::new(rect.right() + OFFSET, slot.y - PADDING)
+                    ButtonVariant::Text
+                })
+                .align(if vertical {
+                    ui_kit_core::TextAlign::Left
                 } else {
-                    Point::new(slot.x, slot.bottom() + OFFSET)
+                    ui_kit_core::TextAlign::Center
+                });
+            if !item.children.is_empty() {
+                button = button.trailing(if vertical {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
                 });
             }
-        });
-        if let Some(bar) = bar {
-            scroll.finish(ui, id, room, bar.rect(), content, false);
+            let response = button.show(ui, &format!("{id}-{i}"), slot);
+            if response.clicked {
+                if item.children.is_empty() {
+                    chosen = Some(item.id.clone());
+                    state.close();
+                } else if open {
+                    state.close();
+                } else {
+                    state.open = vec![i];
+                }
+            } else if response.hovered && state.is_open() && !open && !item.children.is_empty() {
+                // Moving along an open menu bar follows the pointer.
+                state.open = vec![i];
+            }
+            // A list's children open beside the list, their first row level
+            // with the item; a bar's open under the item.
+            anchors.push(if vertical {
+                (
+                    rect.inset_by(Insets::new(0.0, at.y - rect.y - PADDING - SHADOW.top, 0.0, 0.0))
+                        .split_top(at.height, 0.0)
+                        .0,
+                    Placement::Right,
+                )
+            } else {
+                (at.inset_by(Insets::new(-SHADOW.left, 0.0, 0.0, 0.0)), Placement::Below)
+            });
+        }
+        if let (Some(bar), Some(view)) = (bar, view) {
+            scroll.finish(ui, id, &view, bar, content, false);
         }
         ui.set_data(&key, scroll);
 
-        // Each open level is a popup; its open child cascades beside it.
-        let bounds = viewport(ui);
+        // Each open level is a popup, floated beside what opened it; its
+        // open child cascades beside it.
         let mut level: &[MenuItem] = self.items;
         let mut anchor = None;
         let mut depth = 0;
@@ -253,60 +265,70 @@ impl<'a> Menu<'a> {
                 state.open.truncate(depth);
                 break;
             }
-            let Some(at) = anchor.or_else(|| (depth == 0).then(|| anchors[index])) else {
+            let Some((at, side)) = anchor.or_else(|| (depth == 0).then(|| anchors[index])) else {
                 state.open.truncate(depth);
                 break;
             };
-            let size = (self.popup_width, popup_height(parent.children.len()));
-            let mut popup = keep_inside(Rect::new(at.x, at.y, size.0, size.1), bounds);
-            if depth > 0 && popup.x < at.x {
-                // No room to the right: open to the left of the parent popup.
-                popup.x = (at.x - OFFSET * 2.0 - self.popup_width * 2.0).max(bounds.x + MARGIN);
-            }
+            let float = popup::float(
+                &handle,
+                Layer(Layer::OVERLAY.0 + depth as i32),
+                at,
+                self.popup_width,
+                popup_height(parent.children.len()),
+                side,
+                (OFFSET - SHADOW.top).max(0.0),
+            );
+            let popup = float.rect();
             hit_areas.push(popup);
             let path = state.open[..=depth]
                 .iter()
                 .map(|i| i.to_string())
                 .collect::<Vec<_>>()
                 .join("-");
-            let mut next_anchor = None;
-            ui.scoped(|ui| {
-                ui.clip = None;
-                ui.with_layer(Layer(Layer::OVERLAY.0 + depth as i32), |ui| {
-                    ui.reserve(ui.layer(), popup);
-                    popup_surface(ui, popup, 10.0);
-                    let mut rows = Stack::new(popup.inset(PADDING), ROW_GAP);
-                    for (j, child) in parent.children.iter().enumerate() {
-                        let slot = rows.row(ROW);
-                        let open = state.open.get(depth + 1) == Some(&j);
-                        let mut button = Button::new(&child.label)
-                            .variant(if open {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Text
-                            })
-                            .align(ui_kit_core::TextAlign::Left);
-                        if !child.children.is_empty() {
-                            button = button.trailing(Icon::ChevronRight);
-                        }
-                        let response = button.show(ui, &format!("{id}-{path}-{j}"), slot);
-                        let opens = !child.children.is_empty();
-                        let deeper_open = state.open.len() > depth + 1;
-                        if response.clicked || (opens && response.hovered && deeper_open) {
-                            if opens {
-                                state.open.truncate(depth + 1);
-                                state.open.push(j);
-                            } else if response.clicked {
-                                chosen = Some(child.id.clone());
-                            }
-                        }
-                        // Where this row's children open, if it is (now) the open one.
-                        if state.open.get(depth + 1) == Some(&j) {
-                            next_anchor = Some(Point::new(popup.right() + OFFSET, slot.y - PADDING));
-                        }
-                    }
-                });
+            let surface = popup.inset_by(SHADOW);
+            float.canvas(ui, |ui, rect| {
+                ui.reserve(ui.layer(), rect);
+                paint_popup_surface(ui, surface, 10.0);
             });
+            let mut rows = float.inset(SHADOW).pad(PADDING);
+            let mut next_anchor = None;
+            for (j, child) in parent.children.iter().enumerate() {
+                let slot = rows.take_at_most(Side::Top, ROW, ROW_GAP);
+                let row = slot.rect();
+                let open = state.open.get(depth + 1) == Some(&j);
+                let mut button = Button::new(&child.label)
+                    .variant(if open {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Text
+                    })
+                    .align(ui_kit_core::TextAlign::Left);
+                if !child.children.is_empty() {
+                    button = button.trailing(Icon::ChevronRight);
+                }
+                let response = button.show(ui, &format!("{id}-{path}-{j}"), slot);
+                let opens = !child.children.is_empty();
+                let deeper_open = state.open.len() > depth + 1;
+                if response.clicked || (opens && response.hovered && deeper_open) {
+                    if opens {
+                        state.open.truncate(depth + 1);
+                        state.open.push(j);
+                    } else if response.clicked {
+                        chosen = Some(child.id.clone());
+                    }
+                }
+                // Where this row's children open, if it is (now) the open
+                // one: beside this popup, level with the row.
+                if state.open.get(depth + 1) == Some(&j) {
+                    next_anchor = Some((
+                        popup
+                            .inset_by(Insets::new(0.0, row.y - popup.y - PADDING - SHADOW.top, 0.0, 0.0))
+                            .split_top(row.height, 0.0)
+                            .0,
+                        Placement::Right,
+                    ));
+                }
+            }
             if chosen.is_some() {
                 state.close();
                 break;
@@ -375,15 +397,18 @@ impl<'a> Dropdown<'a> {
         self
     }
 
-    /// Draw the dropdown; `changed` means `selected` was changed.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, selected: &mut usize) -> crate::Response {
+    /// Draw the dropdown in `area`, its list floated under it while open;
+    /// `changed` means `selected` was changed.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, selected: &mut usize) -> crate::Response {
+        let (area, handle) = with_handle(area);
+        let rect = area.rect();
         let label = self.options.get(*selected).copied().unwrap_or("");
         let select = super::Select::new(label).disabled(self.disabled);
         let mut response = match self.font_size {
             Some(size) => select.font_size(size),
             None => select,
         }
-        .show(ui, id, rect);
+        .show(ui, id, area);
         let row = ROW * (self.font_size.unwrap_or(ROW_FONT) / ROW_FONT).max(1.0);
         let popup_id = format!("{id}-options");
         let search_id = format!("{id}-search");
@@ -404,59 +429,68 @@ impl<'a> Dropdown<'a> {
         // The search field is a row of its own; with nothing found, a row
         // says so.
         let rows_needed = shown.len().max(1) + usize::from(self.searchable);
-        let popup = keep_inside(
-            Rect::new(
-                rect.x,
-                rect.bottom() + OFFSET,
-                rect.width,
-                popup_height_with(rows_needed, row),
-            ),
-            viewport(ui),
+        let float = popup::float(
+            &handle,
+            Layer::OVERLAY,
+            rect.inset_by(Insets::new(-SHADOW.left, 0.0, 0.0, 0.0)),
+            rect.width,
+            popup_height_with(rows_needed, row),
+            Placement::Below,
+            (OFFSET - SHADOW.top).max(0.0),
         );
-        ui.scoped(|ui| {
-            ui.clip = None;
-            ui.with_layer(Layer::OVERLAY, |ui| {
-                ui.reserve(Layer::OVERLAY, popup);
-                popup_surface(ui, popup, 10.0);
-                let mut rows = Stack::new(popup.inset(PADDING), ROW_GAP);
-                if self.searchable {
-                    super::TextInput::new("Search").show(ui, &search_id, rows.row(row), &mut query);
-                    if let Some(&first) = shown.first() {
-                        if ui.consume_key(Key::Enter) {
-                            response.changed = first != *selected;
-                            *selected = first;
-                            ui.close_popup(&popup_id);
-                        }
-                    }
-                    if shown.is_empty() {
-                        super::Label::muted().show(ui, rows.row(row), "No matches");
-                    }
-                }
-                for &i in &shown {
-                    let option = &self.options[i];
-                    let variant = if i == *selected {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Text
-                    };
-                    let button = Button::new(option).variant(variant);
-                    let button = match self.font_size {
-                        Some(size) => button.font_size(size),
-                        None => button,
-                    };
-                    let clicked = button
-                        .show(ui, &format!("{popup_id}-{i}"), rows.row(row))
-                        .clicked;
-                    if clicked {
-                        response.changed = i != *selected;
-                        *selected = i;
-                        ui.close_popup(&popup_id);
-                    }
-                }
-                // Claims the popup's id, which is what keeps it open next frame.
-                ui.interact(&popup_id, popup);
-            });
+        let popup = float.rect();
+        let surface = popup.inset_by(SHADOW);
+        float.canvas(ui, |ui, rect| {
+            ui.reserve(Layer::OVERLAY, rect);
+            paint_popup_surface(ui, surface, 10.0);
         });
+        let mut rows = float.inset(SHADOW).pad(PADDING);
+        if self.searchable {
+            super::TextInput::new("Search").show(
+                ui,
+                &search_id,
+                rows.take_at_most(Side::Top, row, ROW_GAP),
+                &mut query,
+            );
+            if let Some(&first) = shown.first() {
+                if ui.consume_key(Key::Enter) {
+                    response.changed = first != *selected;
+                    *selected = first;
+                    ui.close_popup(&popup_id);
+                }
+            }
+            if shown.is_empty() {
+                super::Label::muted().show(
+                    ui,
+                    rows.take_at_most(Side::Top, row, ROW_GAP),
+                    "No matches",
+                );
+            }
+        }
+        for &i in &shown {
+            let option = &self.options[i];
+            let variant = if i == *selected {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Text
+            };
+            let button = Button::new(option).variant(variant);
+            let button = match self.font_size {
+                Some(size) => button.font_size(size),
+                None => button,
+            };
+            let clicked = button
+                .show(ui, &format!("{popup_id}-{i}"), rows.take_at_most(Side::Top, row, ROW_GAP))
+                .clicked;
+            if clicked {
+                response.changed = i != *selected;
+                *selected = i;
+                ui.close_popup(&popup_id);
+            }
+        }
+        // Claims the popup's id, which is what keeps it open next frame:
+        // after its rows, so they take presses first.
+        rows.canvas(ui, |ui, _| ui.interact(&popup_id, popup));
         if self.searchable {
             ui.set_data(&search_id, query);
         }
@@ -475,6 +509,7 @@ impl<'a> Dropdown<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ui_kit_core::Rect;
     use crate::Input;
     use ui_kit_core::Point;
 
@@ -491,8 +526,12 @@ mod tests {
             viewport: Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
             ..Default::default()
         });
-        let chosen =
-            Menu::horizontal(items).show(ui, "menu", Rect::new(0.0, 0.0, 300.0, 38.0), state);
+        // The page the popups float over, and the menu bar along its top.
+        let mut page = Area::root(Rect::new(0.0, 0.0, 800.0, 600.0));
+        let bar = page
+            .take_at_most(crate::Side::Top, 38.0, 0.0)
+            .take_at_most(crate::Side::Left, 300.0, 0.0);
+        let chosen = Menu::horizontal(items).show(ui, "menu", bar, state);
         let _ = ui.end();
         chosen
     }
@@ -556,7 +595,12 @@ mod tests {
                 viewport: Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
                 ..Default::default()
             });
-            Dropdown::new(&options).searchable(true).show(ui, "model", rect, &mut selected);
+            // The page the list floats over, and the field at its top left.
+            let mut page = Area::root(Rect::new(0.0, 0.0, 800.0, 600.0));
+            let field = page
+                .take_at_most(crate::Side::Top, rect.height, 0.0)
+                .take_at_most(crate::Side::Left, rect.width, 0.0);
+            Dropdown::new(&options).searchable(true).show(ui, "model", field, &mut selected);
             let _ = ui.end();
         };
         frame(&mut ui, false, "");
@@ -593,9 +637,21 @@ mod tests {
         assert_eq!(menu.height(&ui, 600.0), BAR_HEIGHT);
         let height = menu.height(&ui, 300.0);
         assert!(height > BAR_HEIGHT, "room for a scrollbar");
-        ui.begin(Input::default());
-        menu.show(&mut ui, "menu", Rect::new(0.0, 0.0, 300.0, height), &mut MenuState::default());
-        let commands = ui.end().to_vec();
+        let frame = |ui: &mut Ui, scroll: f32| {
+            ui.begin(Input {
+                pointer: Some(Point::new(150.0, 10.0)),
+                scroll: Point::new(scroll, 0.0),
+                ..Default::default()
+            });
+            let bar = Area::root(Rect::new(0.0, 0.0, 300.0, height));
+            menu.show(ui, "menu", bar, &mut MenuState::default());
+            ui.end().to_vec()
+        };
+        // A scroll away, the last item isn't drawn at all...
+        let commands = frame(&mut ui, 0.0);
+        assert!(!commands.iter().any(|c| c.text == "Documentation"));
+        // ...and scrolled to, it's there whole.
+        let commands = frame(&mut ui, 1000.0);
         let last = commands
             .iter()
             .find(|c| c.text == "Documentation")

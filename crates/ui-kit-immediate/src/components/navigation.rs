@@ -1,11 +1,11 @@
 //! Getting around an application: a sidebar of sections.
-use super::card::panel;
+use super::card::fill_box;
 use super::feedback::{Badge, StatusVariant};
 use super::theme::with_alpha;
 use super::Label;
 use crate::icon::Icon;
-use crate::{CursorIcon, Stack, Ui};
-use ui_kit_core::{Color, Rect};
+use crate::{Area, CursorIcon, Insets, Side, Ui};
+use ui_kit_core::Color;
 
 /// One entry of a [`Sidebar`].
 #[derive(Clone, Debug, PartialEq)]
@@ -78,20 +78,52 @@ impl<'a> Sidebar<'a> {
         n * self.row_height + (n - 1.0).max(0.0) * self.gap
     }
 
-    /// Draw the items down from the top of `rect`. Returns whether `selected`
-    /// changed.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, selected: &mut usize) -> bool {
+    /// Draw the items down from the top of `area`. Returns whether
+    /// `selected` changed.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, selected: &mut usize) -> bool {
         let p = ui.theme.palette;
-        let collapsed = rect.width < Self::COLLAPSE_WIDTH;
-        let mut rows = Stack::new(rect, self.gap);
+        let collapsed = area.width() < Self::COLLAPSE_WIDTH;
+        // The highlight follows the chosen row rather than jumping to it:
+        // under the rows, along the sidebar.
+        let (row_height, gap) = (self.row_height, self.gap);
+        let chosen_at = (*selected < self.items.len()).then_some(*selected);
+        area.canvas(ui, |ui, rect| {
+            let Some(index) = chosen_at else {
+                return;
+            };
+            let top = rect.y + index as f32 * (row_height + gap);
+            let y = ui.animate(&format!("{id}.highlight"), top, 0.18);
+            let highlight = rect
+                .split_top(y - rect.y + row_height, 0.0)
+                .0
+                .split_bottom(row_height, 0.0)
+                .1;
+            fill_box(
+                ui,
+                highlight,
+                with_alpha(p.accent, 0.16),
+                with_alpha(p.accent, 0.35),
+                10.0,
+            );
+            let bar = highlight
+                .split_left(3.0, 0.0)
+                .0
+                .inset_by(Insets::symmetric(0.0, 10.0));
+            fill_box(ui, bar, p.accent, [0.0; 4], 1.5);
+        });
+        let mut rows = area;
         let mut changed = false;
-        let mut chosen_row: Option<Rect> = None;
-        let mut rects = Vec::with_capacity(self.items.len());
         for (index, item) in self.items.iter().enumerate() {
-            let row = rows.row(self.row_height);
-            rects.push(row);
+            let row = rows.take_at_most(Side::Top, self.row_height, self.gap);
             let item_id = format!("{id}.{index}");
-            let response = ui.interact(&item_id, row);
+            let was = *selected == index;
+            let response = row.canvas(ui, |ui, rect| {
+                let response = ui.interact(&item_id, rect);
+                if response.hovered && !was {
+                    fill_box(ui, rect, with_alpha(p.text, 0.05), [0.0; 4], 10.0);
+                }
+                response
+            });
             if response.hovered {
                 ui.set_cursor(CursorIcon::Pointer);
             }
@@ -99,72 +131,35 @@ impl<'a> Sidebar<'a> {
                 *selected = index;
                 changed = true;
             }
-            let chosen = *selected == index;
-            if chosen {
-                chosen_row = Some(row);
-            } else if response.hovered {
-                panel(ui, row, with_alpha(p.text, 0.05), [0.0; 4], 10.0);
-            }
             if collapsed {
                 ui.tooltip(&item_id, &item.label);
             }
-        }
-        // The highlight follows the chosen row rather than jumping to it.
-        if let Some(row) = chosen_row {
-            let y = ui.animate(&format!("{id}.highlight"), row.y, 0.18);
-            let highlight = Rect { y, ..row };
-            panel(
-                ui,
-                highlight,
-                with_alpha(p.accent, 0.16),
-                with_alpha(p.accent, 0.35),
-                10.0,
-            );
-            panel(
-                ui,
-                Rect::new(
-                    highlight.x,
-                    highlight.y + 10.0,
-                    3.0,
-                    highlight.height - 20.0,
-                ),
-                p.accent,
-                [0.0; 4],
-                1.5,
-            );
-        }
-        for (index, (item, row)) in self.items.iter().zip(rects).enumerate() {
             let chosen = *selected == index;
             let color = if chosen { p.text } else { p.muted };
-            let inner = row.inset_by(crate::Insets::symmetric(14.0, 0.0));
             if collapsed {
                 if let Some(icon) = item.icon {
-                    icon.paint(ui, row.centered(20.0, 20.0), color);
+                    row.show(ui, |ui, rect| icon.paint(ui, rect.centered(20.0, 20.0), color));
                 }
                 continue;
             }
-            let (icon_area, rest) = inner.split_left(20.0, 12.0);
+            let mut rest = row.inset(Insets::symmetric(14.0, 0.0));
+            let icon_area = rest.take_at_most(Side::Left, 20.0, 12.0);
             if let Some(icon) = item.icon {
-                icon.paint(ui, icon_area.center_vertically(20.0), color);
+                icon_area.show(ui, |ui, rect| {
+                    icon.paint(ui, rect.center_vertically(20.0), color)
+                });
             }
-            let (text, badge) = match &item.badge {
-                Some(badge) => {
-                    let b =
-                        Badge::new(StatusVariant::Info).color(item.badge_color.unwrap_or(p.accent));
-                    let width = b.width(ui, badge).max(26.0);
-                    let (text, slot) = rest.split_right(width, 8.0);
-                    (text, Some((b, slot, badge)))
-                }
-                None => (rest, None),
-            };
+            if let Some(badge) = &item.badge {
+                let b = Badge::new(StatusVariant::Info).color(item.badge_color.unwrap_or(p.accent));
+                let width = b.width(ui, badge).max(26.0);
+                let slot = rest.take_at_most(Side::Right, width, 8.0);
+                b.show(ui, slot.middle_band(22.0), badge);
+            }
             Label::new()
                 .size(14.0)
                 .weight(if chosen { 600 } else { 500 })
                 .color(color)
-                .show(ui, text, &item.label);
-            if let Some((badge, slot, value)) = badge {
-                badge.show(ui, slot.center_vertically(22.0), value);
-            }
+                .show(ui, rest, &item.label);
         }
         changed
     }
@@ -174,6 +169,7 @@ impl<'a> Sidebar<'a> {
 mod tests {
     use super::*;
     use crate::Harness;
+    use ui_kit_core::Rect;
 
     #[test]
     fn clicking_an_item_selects_it() {
@@ -184,7 +180,8 @@ mod tests {
         let mut selected = 0;
         let mut harness = Harness::new(Rect::new(0.0, 0.0, 240.0, 400.0));
         let mut view = |ui: &mut Ui| {
-            Sidebar::new(&items).show(ui, "nav", Rect::new(0.0, 0.0, 220.0, 200.0), &mut selected);
+            let page = Area::root(Rect::new(0.0, 0.0, 220.0, 200.0));
+            Sidebar::new(&items).show(ui, "nav", page, &mut selected);
         };
         // The harness finds a control where the last frame drew it.
         harness.run(&mut view);

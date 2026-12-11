@@ -2,7 +2,7 @@
 //! board's columns, a tree's levels -- that would otherwise be squeezed
 //! until what's in it can't be read: a drag on the content's empty parts
 //! (a finger, or the mouse), the wheel sideways, and a scrollbar under it.
-use super::card::panel;
+use super::card::fill_box;
 use super::theme::with_alpha;
 use crate::{Area, Axis, Side, Ui};
 use ui_kit_core::Rect;
@@ -24,7 +24,7 @@ pub(crate) struct SideScroll {
 
 impl SideScroll {
     /// How much taller a view is for its scrollbar, if it scrolls.
-    pub fn bar_room(scrolls: bool) -> f32 {
+    pub(crate) fn bar_room(scrolls: bool) -> f32 {
         if scrolls {
             BAR + BAR_GAP
         } else {
@@ -33,13 +33,13 @@ impl SideScroll {
     }
 
     /// The scrollbar's room, cut from the bottom of `area`.
-    pub fn take_bar(area: &mut Area) -> Option<Area> {
+    pub(crate) fn take_bar(area: &mut Area) -> Option<Area> {
         area.take(Side::Bottom, BAR, BAR_GAP)
     }
 
     /// Before the content is drawn: follow a drag under way and the wheel
     /// over `view`, kept within `content`'s width.
-    pub fn follow(&mut self, ui: &Ui, view: Rect, content: f32) {
+    pub(crate) fn follow(&mut self, ui: &Ui, view: Rect, content: f32) {
         let input = ui.input();
         match (self.pan, input.pointer, input.down) {
             (Some((from, start, rate)), Some(pt), true) => {
@@ -55,7 +55,7 @@ impl SideScroll {
     }
 
     /// Scroll `by`, as a dragged card held near a side does.
-    pub fn nudge(&mut self, by: f32, view: Rect, content: f32) {
+    pub(crate) fn nudge(&mut self, by: f32, view: Rect, content: f32) {
         self.offset += by;
         self.keep(view, content);
     }
@@ -65,60 +65,63 @@ impl SideScroll {
     }
 
     /// Where the content lies, `content` wide, in `view`.
-    pub fn content(&self, view: &Area, content: f32) -> Area {
+    pub(crate) fn content(&self, view: &Area, content: f32) -> Area {
         view.scrolled(Axis::Horizontal, content, self.offset)
     }
 
     /// After the content is drawn, so what's in it takes presses first: a
     /// drag on the rest of `view` scrolls it, unless something in it is
     /// `held` (being dragged); and the scrollbar, in `bar`.
-    pub fn finish(
+    pub(crate) fn finish(
         &mut self,
         ui: &mut Ui,
         id: &str,
-        view: Rect,
-        bar: Rect,
+        view: &Area,
+        bar: Area,
         content: f32,
         held: bool,
     ) {
         let pointer = ui.input().pointer;
-        let pan = ui.interact(&format!("{id}-pan"), view);
+        let pan = view.canvas(ui, |ui, rect| ui.interact(&format!("{id}-pan"), rect));
         if pan.active && self.pan.is_none() && !held {
             if let Some(pt) = pointer {
                 self.pan = Some((pt.x, self.offset, -1.0));
             }
         }
-        let most = (content - view.width).max(0.0);
-        let thumb_width = (bar.width * view.width / content.max(1.0))
-            .max(24.0)
-            .min(bar.width);
-        let travel = (bar.width - thumb_width).max(1.0);
-        let before = travel * self.offset / most.max(1.0);
-        let thumb = bar.split_left(before, 0.0).1.split_left(thumb_width, 0.0).0;
-        let grab = ui.interact(&format!("{id}-scrollbar"), bar);
-        if grab.active && self.pan.is_none() {
-            if let Some(pt) = pointer {
-                // Pressed off the thumb, the thumb comes to the pointer.
-                if !thumb.contains(pt) {
-                    let at = (pt.x - bar.x - thumb_width * 0.5).clamp(0.0, travel);
-                    self.offset = at / travel * most;
+        let view = view.rect();
+        bar.show(ui, |ui, bar| {
+            let most = (content - view.width).max(0.0);
+            let thumb_width = (bar.width * view.width / content.max(1.0))
+                .max(24.0)
+                .min(bar.width);
+            let travel = (bar.width - thumb_width).max(1.0);
+            let before = travel * self.offset / most.max(1.0);
+            let thumb = bar.split_left(before, 0.0).1.split_left(thumb_width, 0.0).0;
+            let grab = ui.interact(&format!("{id}-scrollbar"), bar);
+            if grab.active && self.pan.is_none() {
+                if let Some(pt) = pointer {
+                    // Pressed off the thumb, the thumb comes to the pointer.
+                    if !thumb.contains(pt) {
+                        let at = (pt.x - bar.x - thumb_width * 0.5).clamp(0.0, travel);
+                        self.offset = at / travel * most;
+                    }
+                    self.pan = Some((pt.x, self.offset, most / travel));
                 }
-                self.pan = Some((pt.x, self.offset, most / travel));
             }
-        }
-        let p = ui.theme.palette;
-        panel(ui, bar, with_alpha(p.border, 0.5), [0.0; 4], BAR * 0.5);
-        let color = if grab.hovered || grab.active {
-            p.accent
-        } else {
-            p.muted
-        };
-        panel(ui, thumb, with_alpha(color, 0.7), [0.0; 4], BAR * 0.5);
+            let p = ui.theme.palette;
+            fill_box(ui, bar, with_alpha(p.border, 0.5), [0.0; 4], BAR * 0.5);
+            let color = if grab.hovered || grab.active {
+                p.accent
+            } else {
+                p.muted
+            };
+            fill_box(ui, thumb, with_alpha(color, 0.7), [0.0; 4], BAR * 0.5);
+        });
     }
 
     /// Whether a drag of the content or the scrollbar is under way.
     #[cfg(test)]
-    pub fn panning(&self) -> bool {
+    pub(crate) fn panning(&self) -> bool {
         self.pan.is_some()
     }
 }

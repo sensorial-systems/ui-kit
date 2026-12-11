@@ -4,7 +4,7 @@
 use super::theme::{base, DANGER};
 use super::Label;
 use crate::vector::{circle, line, polyline};
-use crate::Ui;
+use crate::{Area, Insets, Side, Ui};
 use ui_kit_core::{Color, Point, Rect, Style, TextAlign};
 
 /// A bordered, square-cornered panel with a title in its top-left corner.
@@ -51,8 +51,8 @@ impl InstrumentPanel {
     pub fn title_height(&self) -> f32 {
         self.title_size * 2.0
     }
-    /// Draws the panel and returns the content area below the title.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, title: &str) -> Rect {
+    /// Draws the panel in `area` and returns the content area below the title.
+    pub fn show(&self, ui: &mut Ui, mut area: Area, title: &str) -> Area {
         let p = ui.theme.palette;
         let style = Style {
             fill: self.fill.unwrap_or(p.surface),
@@ -61,27 +61,19 @@ impl InstrumentPanel {
             radius: 0.0,
             ..base(ui)
         };
-        ui.with_style(style, |ui| ui.panel(rect));
+        area.canvas(ui, |ui, rect| ui.with_style(style, |ui| ui.panel(rect)));
         if title.is_empty() {
-            return rect;
+            return area;
         }
-        let strip = Rect::new(
-            rect.x + 10.0,
-            rect.y + 4.0,
-            rect.width - 20.0,
-            self.title_height() - 4.0,
-        );
+        let strip = area
+            .take_at_most(Side::Top, self.title_height(), 0.0)
+            .inset(Insets::new(10.0, 4.0, 10.0, 0.0));
         Label::new()
             .size(self.title_size)
             .weight(600)
             .color(self.title_color.unwrap_or(p.text))
             .show(ui, strip, title);
-        Rect::new(
-            rect.x,
-            rect.y + self.title_height(),
-            rect.width,
-            (rect.height - self.title_height()).max(0.0),
-        )
+        area
     }
 }
 
@@ -132,7 +124,12 @@ impl Dial {
         self
     }
     /// Draws the dial in `rect` (already inside a panel) with `readout` under it.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, value: f32, readout: &str) {
+    pub fn show(&self, ui: &mut Ui, area: Area, value: f32, readout: &str) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, value, readout))
+    }
+
+    /// [`Dial::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, value: f32, readout: &str) {
         let p = ui.theme.palette;
         let scale_color = self.scale_color.unwrap_or(p.text);
         let needle_color = self.needle_color.unwrap_or(p.danger);
@@ -184,16 +181,7 @@ impl Dial {
             .weight(600)
             .color(scale_color)
             .centered()
-            .show(
-                ui,
-                Rect::new(
-                    rect.x,
-                    rect.bottom() - readout_height,
-                    rect.width,
-                    readout_height,
-                ),
-                readout,
-            );
+            .paint(ui, rect.split_bottom(readout_height, 0.0).1, readout);
     }
 }
 
@@ -227,14 +215,14 @@ impl Oscilloscope {
         self.line_width = width.max(0.5);
         self
     }
-    pub fn show(&self, ui: &mut Ui, rect: Rect, values: &[f32]) {
+    pub fn show(&self, ui: &mut Ui, area: Area, values: &[f32]) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, values))
+    }
+
+    /// [`Oscilloscope::show`] at `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, values: &[f32]) {
         let p = ui.theme.palette;
-        let inset = Rect::new(
-            rect.x + 6.0,
-            rect.y + 6.0,
-            rect.width - 12.0,
-            rect.height - 12.0,
-        );
+        let inset = rect.inset(6.0);
         let middle_y = inset.y + inset.height * 0.5;
         for i in 1..self.divisions {
             let x = inset.x + i as f32 * inset.width / self.divisions as f32;
@@ -312,7 +300,14 @@ impl Indicator {
         self.font_size = size.max(1.0);
         self
     }
-    pub fn show(&self, ui: &mut Ui, middle: Point, lit: bool, label: &str) {
+    /// Draws the lamp in the middle of `area`.
+    pub fn show(&self, ui: &mut Ui, area: Area, lit: bool, label: &str) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, lit, label));
+    }
+
+    /// The lamp in the middle of `rect`, inside the area being drawn.
+    pub(crate) fn paint(&self, ui: &mut Ui, rect: Rect, lit: bool, label: &str) {
+        let middle = crate::vector::center(rect);
         let p = ui.theme.palette;
         let color = if lit {
             self.on.unwrap_or(p.accent)
@@ -326,21 +321,21 @@ impl Indicator {
             .weight(600)
             .color(self.text.unwrap_or(p.text))
             .centered()
-            .show(
+            .paint(
                 ui,
-                Rect::new(middle.x - r, middle.y - r, 2.0 * r, 2.0 * r),
+                rect.centered(2.0 * r, 2.0 * r),
                 label,
             );
     }
 }
 
-/// Text centred both ways in `rect`, in `color` at `size`.
-pub fn centered_text(ui: &mut Ui, rect: Rect, text: &str, size: f32, color: Color) {
+/// Text centred both ways in `area`, in `color` at `size`.
+pub fn centered_text(ui: &mut Ui, area: Area, text: &str, size: f32, color: Color) {
     Label::new()
         .size(size)
         .color(color)
         .align(TextAlign::Center)
-        .show(ui, rect, text);
+        .show(ui, area, text);
 }
 
 #[cfg(test)]
@@ -353,13 +348,13 @@ mod tests {
         let mut ui = Ui::default();
         ui.begin(Input::default());
         let panel = InstrumentPanel::new().title_size(15.0);
-        let content = panel.show(&mut ui, Rect::new(0.0, 0.0, 200.0, 100.0), "SPEED");
-        assert_eq!(content.y, 30.0);
-        assert_eq!(content.height, 70.0);
+        let content = panel.show(&mut ui, Area::root(Rect::new(0.0, 0.0, 200.0, 100.0)), "SPEED");
+        assert_eq!(content.rect().y, 30.0);
+        assert_eq!(content.height(), 70.0);
         assert_eq!(
             panel
-                .show(&mut ui, Rect::new(0.0, 0.0, 200.0, 100.0), "")
-                .height,
+                .show(&mut ui, Area::root(Rect::new(0.0, 0.0, 200.0, 100.0)), "")
+                .height(),
             100.0
         );
     }
@@ -368,7 +363,7 @@ mod tests {
     fn indicator_label_is_centered_in_its_lamp() {
         let mut ui = Ui::default();
         ui.begin(Input::default());
-        Indicator::new(15.0).show(&mut ui, Point::new(100.0, 50.0), true, "8");
+        Indicator::new(15.0).show(&mut ui, Area::root(Rect::new(85.0, 35.0, 30.0, 30.0)), true, "8");
         let label = ui
             .end()
             .iter()
@@ -384,8 +379,9 @@ mod tests {
     fn dial_and_scope_do_not_panic_on_degenerate_input() {
         let mut ui = Ui::default();
         ui.begin(Input::default());
-        Dial::new(0.0, 0.0).show(&mut ui, Rect::new(0.0, 0.0, 10.0, 10.0), f32::NAN, "");
-        Oscilloscope::new(0.0).show(&mut ui, Rect::new(0.0, 0.0, 100.0, 50.0), &[f32::NAN, 1.0]);
-        Oscilloscope::new(1.0).show(&mut ui, Rect::new(0.0, 0.0, 100.0, 50.0), &[1.0]);
+        let area = |w, h| Area::root(Rect::new(0.0, 0.0, w, h));
+        Dial::new(0.0, 0.0).show(&mut ui, area(10.0, 10.0), f32::NAN, "");
+        Oscilloscope::new(0.0).show(&mut ui, area(100.0, 50.0), &[f32::NAN, 1.0]);
+        Oscilloscope::new(1.0).show(&mut ui, area(100.0, 50.0), &[1.0]);
     }
 }

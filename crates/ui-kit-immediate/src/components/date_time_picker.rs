@@ -3,8 +3,8 @@ use super::input::TextInput;
 use super::popup;
 use super::Label;
 use crate::icon::Icon;
-use crate::{Grid, Insets, Layer, Response, Stack, Strip, Ui};
-use ui_kit_core::{Rect, TextAlign};
+use crate::{Area, Axis, Insets, Placement, Response, Side, Ui};
+use ui_kit_core::TextAlign;
 
 /// A date and time being picked: the month shown, the day chosen, and the
 /// time as typed.
@@ -126,40 +126,46 @@ impl Calendar {
 
     /// Draw the month grid and time fields in `rect`. Returns `Some(true)`
     /// when Apply was pressed with a valid value, `Some(false)` on Cancel.
-    pub fn show(&mut self, ui: &mut Ui, id: &str, rect: Rect) -> Option<bool> {
-        let mut rows = Stack::new(rect.inset_by(Insets::new(20.0, 18.0, 20.0, 18.0)), 6.0);
-        let mut header = Strip::row(rows.row(32.0), 6.0);
+    pub fn show(&mut self, ui: &mut Ui, id: &str, area: Area) -> Option<bool> {
+        let mut rows = area.inset(Insets::new(20.0, 18.0, 20.0, 18.0));
+        let mut header = rows.take_at_most(Side::Top, 32.0, 6.0);
         let nav = |icon| Button::icon_only(icon).variant(ButtonVariant::Text);
         if nav(Icon::ChevronLeft)
-            .show(ui, &format!("{id}-prev"), header.leading(32.0))
+            .show(ui, &format!("{id}-prev"), header.take_at_most(Side::Left, 32.0, 6.0))
             .clicked
         {
             self.change_month(-1);
         }
         if nav(Icon::ChevronRight)
-            .show(ui, &format!("{id}-next"), header.trailing(32.0))
+            .show(ui, &format!("{id}-next"), header.take_at_most(Side::Right, 32.0, 6.0))
             .clicked
         {
             self.change_month(1);
         }
         Label::heading(17.0).align(TextAlign::Center).show(
             ui,
-            header.rest(),
+            header,
             &format!("{} {}", MONTHS[self.month as usize - 1], self.year),
         );
-        rows.space(6.0);
+        rows.skip(Side::Top, 6.0);
+        let names = rows.take_at_most(Side::Top, 24.0, 6.0);
         for (label, cell) in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
             .iter()
-            .zip(rows.row(24.0).columns(7, 0.0))
+            .zip(names.even(Axis::Horizontal, 7, 0.0))
         {
             Label::muted()
                 .size(12.0)
                 .weight(600)
                 .align(TextAlign::Center)
-                .show(ui, cell.inset_by(Insets::new(0.0, 0.0, 4.0, 0.0)), label);
+                .show(ui, cell.inset(Insets::new(0.0, 0.0, 4.0, 0.0)), label);
         }
         // Six weeks of days; the neighbouring months' days are shown disabled.
-        let grid = Grid::columns(rows.row(34.0 * 6.0), 7, 0.0).with_cell_height(34.0);
+        let weeks = rows.take_at_most(Side::Top, 34.0 * 6.0, 6.0);
+        let cells: Vec<Area> = weeks
+            .even(Axis::Vertical, 6, 0.0)
+            .into_iter()
+            .flat_map(|week| week.even(Axis::Horizontal, 7, 0.0))
+            .collect();
         let offset = first_weekday(self.year, self.month) as i32;
         let length = days_in_month(self.year, self.month) as i32;
         let previous = if self.month == 1 {
@@ -167,7 +173,7 @@ impl Calendar {
         } else {
             days_in_month(self.year, self.month - 1)
         } as i32;
-        for index in 0..42 {
+        for (index, cell) in (0..42).zip(cells) {
             let day = index - offset + 1;
             let valid = day > 0 && day <= length;
             let shown = if day <= 0 {
@@ -188,38 +194,37 @@ impl Calendar {
                 .show(
                     ui,
                     &format!("{id}-day-{index}"),
-                    grid.cell(index as usize)
-                        .inset_by(Insets::new(0.0, 0.0, 4.0, 4.0)),
+                    cell.inset(Insets::new(0.0, 0.0, 4.0, 4.0)),
                 )
                 .clicked
             {
                 self.day = day as u32;
             }
         }
-        let mut time = Strip::row(rows.row(32.0), 4.0);
+        let mut time = rows.take_at_most(Side::Top, 32.0, 6.0);
         Label::new()
             .size(13.0)
             .weight(500)
-            .show(ui, time.leading(58.0), "Time");
+            .show(ui, time.take_at_most(Side::Left, 58.0, 4.0), "Time");
         TextInput::new("HH").show(
             ui,
             &format!("{id}-hour"),
-            time.leading(64.0),
+            time.take_at_most(Side::Left, 64.0, 4.0),
             &mut self.hour,
         );
         Label::new()
             .size(16.0)
             .weight(500)
             .align(TextAlign::Center)
-            .show(ui, time.leading(12.0), ":");
+            .show(ui, time.take_at_most(Side::Left, 12.0, 4.0), ":");
         TextInput::new("MM").show(
             ui,
             &format!("{id}-minute"),
-            time.leading(64.0),
+            time.take_at_most(Side::Left, 64.0, 4.0),
             &mut self.minute,
         );
         let value = self.value();
-        let error = rows.row(20.0);
+        let error = rows.take_at_most(Side::Top, 20.0, 6.0);
         if value.is_none() {
             Label::new().size(12.0).color(super::theme::DANGER).show(
                 ui,
@@ -227,17 +232,17 @@ impl Calendar {
                 "Enter hours 0-23 and minutes 0-59.",
             );
         }
-        let mut buttons = Strip::row(rows.row(34.0), 0.0);
+        let mut buttons = rows.take_at_most(Side::Top, 34.0, 6.0);
         if Button::new("Cancel")
             .variant(ButtonVariant::Outline)
-            .show(ui, &format!("{id}-cancel"), buttons.leading(100.0))
+            .show(ui, &format!("{id}-cancel"), buttons.take_at_most(Side::Left, 100.0, 0.0))
             .clicked
         {
             return Some(false);
         }
         if Button::new("Apply")
             .disabled(value.is_none())
-            .show(ui, &format!("{id}-apply"), buttons.trailing(110.0))
+            .show(ui, &format!("{id}-apply"), buttons.take_at_most(Side::Right, 110.0, 0.0))
             .clicked
         {
             return Some(true);
@@ -275,16 +280,18 @@ impl DateTimePicker {
         &self,
         ui: &mut Ui,
         id: &str,
-        rect: Rect,
+        area: Area,
         value: &mut String,
         state: &mut DateTimePickerState,
     ) -> Response {
+        let (area, handle) = super::with_handle(area);
+        let rect = area.rect();
         let mut response = Button::new(value)
             .variant(ButtonVariant::Outline)
             .align(TextAlign::Left)
             .trailing(Icon::Calendar)
             .disabled(self.disabled)
-            .show(ui, id, rect);
+            .show(ui, id, area);
         if response.clicked {
             state.open = !state.open;
             state.calendar = Calendar::from_value(value);
@@ -294,9 +301,10 @@ impl DateTimePicker {
             return response;
         }
         let (width, height) = Calendar::SIZE;
-        let area = popup::below(ui, rect, 4.0, width, height);
-        let outcome = popup::show(ui, area, Layer::OVERLAY, |ui| {
-            state.calendar.show(ui, &format!("{id}-calendar"), area)
+        let float = popup::float(&handle, crate::Layer::OVERLAY, rect, width, height, Placement::Below, 4.0);
+        let room = float.rect();
+        let outcome = popup::show(ui, float, |ui, surface| {
+            state.calendar.show(ui, &format!("{id}-calendar"), surface)
         });
         match outcome {
             Some(true) => {
@@ -308,7 +316,7 @@ impl DateTimePicker {
             }
             Some(false) => state.open = false,
             None => {
-                if popup::dismissed(ui, &[area, rect]) {
+                if popup::dismissed(ui, &[room, rect]) {
                     state.open = false;
                 }
             }

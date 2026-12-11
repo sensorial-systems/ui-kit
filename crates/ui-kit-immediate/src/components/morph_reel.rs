@@ -8,7 +8,8 @@
 //! layer's opacity where they all overlap and fall off towards its edges.
 use crate::vector::fill_triangles;
 use crate::TextOverflow;
-use crate::Ui;
+use crate::layout::{HorizontalAlignment, VerticalAlignment};
+use crate::{Area, Ui};
 use lyon_tessellation::{
     math::point, path::Path, BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineCap,
     LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
@@ -34,15 +35,22 @@ impl<'a> MorphReel<'a> {
     }
 
     /// Draw the reel as it is `time` seconds in, as large a square as fits
-    /// in `rect`, centred. Returns the square.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, time: f32) -> Rect {
-        let scene = self.reel.seek(time);
-        let (_, offset) = scene.fit(rect);
-        let scene = scene.placed(rect);
-        let stage = Rect::new(offset.x, offset.y, scene.size, scene.size);
-        super::panel(ui, stage, scene.background, [0.0; 4], self.radius);
-        ui.with_clip(stage, |ui| paint_scene(ui, &scene));
-        stage
+    /// in `area`, centred. Returns where the square is.
+    pub fn show(&self, ui: &mut Ui, area: Area, time: f32) -> Rect {
+        let side = area.width().min(area.height());
+        let stage = area.place_at_most(
+            side,
+            side,
+            HorizontalAlignment::Center,
+            VerticalAlignment::Center,
+        );
+        let scene = self.reel.seek(time).placed(stage.rect());
+        let radius = self.radius;
+        stage.show(ui, |ui, stage| {
+            super::card::fill_box(ui, stage, scene.background, [0.0; 4], radius);
+            paint_scene(ui, &scene);
+            stage
+        })
     }
 }
 

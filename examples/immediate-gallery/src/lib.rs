@@ -26,23 +26,239 @@ use ui_kit_immediate::components::{
 use ui_kit_immediate::icon::Icon;
 use ui_kit_immediate::vector::line;
 use ui_kit_immediate::{
-    Area, Axis, Column, DrawCommand, Flex, Flow, Grid, HorizontalAlignment, Input, Insets, Side, Size, Stack, Strip, Ui,
+    Area, Axis, Column, DrawCommand, Flow, Grid, HorizontalAlignment, Input, Insets, Side, Ui,
     VerticalAlignment,
 };
 use ui_kit_sensorial::{Atmosphere, SharedAtmosphere};
 
+/// Rows down an area, `gap` apart, each cut from it in turn: how the page
+/// and the cards lay their content down.
+struct Rows {
+    area: Area,
+    gap: f32,
+    /// How far in from the sides a row is: the page keeps its rows clear
+    /// of the room its cards' shadows take.
+    margin: f32,
+    used: f32,
+    started: bool,
+}
+
+impl Rows {
+    fn new(area: Area, gap: f32) -> Self {
+        Self {
+            area,
+            gap,
+            margin: 0.0,
+            used: 0.0,
+            started: false,
+        }
+    }
+
+    /// The page's rows: a card's shadow reaches past the content's sides
+    /// by [`Card::SHADOW`], so everything else is held in by as much.
+    fn page(area: Area, gap: f32) -> Self {
+        Self {
+            margin: Card::SHADOW.left,
+            ..Self::new(area, gap)
+        }
+    }
+
+    fn width(&self) -> f32 {
+        self.area.width() - 2.0 * self.margin
+    }
+
+    /// How tall the rows taken so far are together.
+    fn height(&self) -> f32 {
+        self.used
+    }
+
+    fn take(&mut self, height: f32) -> Area {
+        if self.started {
+            self.area.skip(Side::Top, self.gap);
+            self.used += self.gap;
+        }
+        self.started = true;
+        self.used += height;
+        self.area.take_at_most(Side::Top, height, 0.0)
+    }
+
+    /// The next row, `height` tall.
+    fn row(&mut self, height: f32) -> Area {
+        let margin = self.margin;
+        self.take(height).inset(Insets::symmetric(margin, 0.0))
+    }
+
+    /// Room for a card whose surface is `height` tall, its shadow round it.
+    fn card(&mut self, height: f32) -> Area {
+        self.take(height + Card::SHADOW.vertical())
+    }
+
+    /// `amount` more before the next row, on top of the gap.
+    fn space(&mut self, amount: f32) {
+        self.area.skip(Side::Top, amount);
+        self.used += amount;
+    }
+}
+
+/// Things along an area from either end, `gap` apart: a toolbar's buttons
+/// from the right, a column's heading from the top.
+struct Line {
+    area: Area,
+    axis: Axis,
+    gap: f32,
+}
+
+impl Line {
+    fn row(area: Area, gap: f32) -> Self {
+        Self {
+            area,
+            axis: Axis::Horizontal,
+            gap,
+        }
+    }
+
+    fn column(area: Area, gap: f32) -> Self {
+        Self {
+            area,
+            axis: Axis::Vertical,
+            gap,
+        }
+    }
+
+    fn ends(&self) -> (Side, Side) {
+        match self.axis {
+            Axis::Horizontal => (Side::Left, Side::Right),
+            Axis::Vertical => (Side::Top, Side::Bottom),
+        }
+    }
+
+    fn leading(&mut self, length: f32) -> Area {
+        self.area.take_at_most(self.ends().0, length, self.gap)
+    }
+
+    fn trailing(&mut self, length: f32) -> Area {
+        self.area.take_at_most(self.ends().1, length, self.gap)
+    }
+
+    fn skip_leading(&mut self, amount: f32) {
+        self.area.skip(self.ends().0, amount);
+    }
+
+    fn width(&self) -> f32 {
+        self.area.width()
+    }
+
+    /// How long what's left is along the line.
+    fn remaining(&self) -> f32 {
+        self.area.length(self.axis)
+    }
+
+    fn rest(self) -> Area {
+        self.area
+    }
+}
+
+/// The cuts of an area a rect's helpers made of a rect.
+trait Cut: Sized {
+    fn split_left(self, width: f32, gap: f32) -> (Area, Area);
+    fn split_right(self, width: f32, gap: f32) -> (Area, Area);
+    fn split_top(self, height: f32, gap: f32) -> (Area, Area);
+    fn split_bottom(self, height: f32, gap: f32) -> (Area, Area);
+    fn align(self, width: f32, height: f32, h: HorizontalAlignment, v: VerticalAlignment)
+        -> Area;
+}
+
+impl Cut for Area {
+    fn split_left(mut self, width: f32, gap: f32) -> (Area, Area) {
+        let left = self.take_at_most(Side::Left, width, gap);
+        (left, self)
+    }
+
+    fn split_right(mut self, width: f32, gap: f32) -> (Area, Area) {
+        let right = self.take_at_most(Side::Right, width, gap);
+        (self, right)
+    }
+
+    fn split_top(mut self, height: f32, gap: f32) -> (Area, Area) {
+        let top = self.take_at_most(Side::Top, height, gap);
+        (top, self)
+    }
+
+    fn split_bottom(mut self, height: f32, gap: f32) -> (Area, Area) {
+        let bottom = self.take_at_most(Side::Bottom, height, gap);
+        (self, bottom)
+    }
+
+    fn align(
+        self,
+        width: f32,
+        height: f32,
+        h: HorizontalAlignment,
+        v: VerticalAlignment,
+    ) -> Area {
+        self.place_at_most(width, height, h, v)
+    }
+}
+
+/// Pieces cut from an area where `rects` -- laid out across it in lines,
+/// in reading order, as a [`Flow`] or a [`Grid`] lays them -- say: an
+/// empty piece once they run out.
+struct Pieces {
+    pieces: std::vec::IntoIter<Area>,
+    rest: Area,
+}
+
+impl Pieces {
+    fn new(mut area: Area, rects: &[Rect]) -> Self {
+        let mut pieces = Vec::with_capacity(rects.len());
+        let mut i = 0;
+        while i < rects.len() {
+            let y = rects[i].y;
+            let end = (i..rects.len())
+                .find(|k| (rects[*k].y - y).abs() > 0.5)
+                .unwrap_or(rects.len());
+            let height = rects[i..end].iter().map(|r| r.height).fold(0.0, f32::max);
+            let top = area.rect().y;
+            area.skip(Side::Top, y - top);
+            let mut line = area.take_at_most(Side::Top, height, 0.0);
+            for rect in &rects[i..end] {
+                let left = line.rect().x;
+                line.skip(Side::Left, rect.x - left);
+                pieces.push(line.take_at_most(Side::Left, rect.width, 0.0));
+            }
+            i = end;
+        }
+        Self {
+            pieces: pieces.into_iter(),
+            rest: area,
+        }
+    }
+
+    /// The pieces a flow puts across `area`.
+    fn flow(area: Area, flow: &Flow) -> Self {
+        let rects = flow.place(area.rect());
+        Self::new(area, &rects)
+    }
+
+    fn next(&mut self) -> Area {
+        self.pieces
+            .next()
+            .unwrap_or_else(|| self.rest.take_at_most(Side::Top, 0.0, 0.0))
+    }
+}
+
 /// A muted paragraph down the page, given as much room as it wraps to at
 /// the page's width, so it never runs down over what's under it.
-fn paragraph(ui: &mut Ui, page: &mut Stack, text: &str) {
+fn paragraph(ui: &mut Ui, page: &mut Rows, text: &str) {
     let label = Label::muted();
-    let rect = page.row(label.height(ui, text, page.width()));
-    label.show(ui, rect, text);
+    let row = page.row(label.height(ui, text, page.width()));
+    label.show(ui, row, text);
 }
 
 /// A form field: its caption beside its control where the row has room for
 /// both, above it where it hasn't (`narrow`). Returns the control's room,
 /// `height` tall.
-fn field(ui: &mut Ui, rows: &mut Stack, narrow: bool, caption: &str, height: f32) -> Rect {
+fn field(ui: &mut Ui, rows: &mut Rows, narrow: bool, caption: &str, height: f32) -> Area {
     let label = Label::new().size(13.0).weight(500);
     if narrow {
         label.ellipsis().show(ui, rows.row(18.0), caption);
@@ -56,13 +272,29 @@ fn field(ui: &mut Ui, rows: &mut Stack, narrow: bool, caption: &str, height: f32
 
 /// Room for two controls `height` tall: side by side, `widths` wide, or
 /// where the row hasn't room for them (`narrow`), one under the other.
-fn pair(rows: &mut Stack, narrow: bool, height: f32, widths: (f32, f32)) -> (Rect, Rect) {
+fn pair(rows: &mut Rows, narrow: bool, height: f32, widths: (f32, f32)) -> (Area, Area) {
     if narrow {
         (rows.row(height), rows.row(height))
     } else {
-        let mut row = Strip::row(rows.row(height), 24.0);
+        let mut row = Line::row(rows.row(height), 24.0);
         (row.leading(widths.0), row.leading(widths.1))
     }
+}
+
+/// Room at `rect` on `area` -- a node on a stage -- seen through it: cut
+/// from content laid over the area, so what of it lies past the area's
+/// edge is cut there rather than squeezed in.
+fn at(area: &Area, rect: Rect) -> Area {
+    let room = area.rect();
+    let (left, top) = (room.x.min(rect.x), room.y.min(rect.y));
+    let (right, bottom) = (room.right().max(rect.right()), room.bottom().max(rect.bottom()));
+    let mut over = area
+        .scrolled(Axis::Horizontal, right - left, room.x - left)
+        .scrolled(Axis::Vertical, bottom - top, room.y - top);
+    over.skip(Side::Left, rect.x - left);
+    over.skip(Side::Top, rect.y - top);
+    over.take_at_most(Side::Left, rect.width, 0.0)
+        .take_at_most(Side::Top, rect.height, 0.0)
 }
 
 /// How many states the morph reel's list jumps to, and how narrow a cell of
@@ -470,16 +702,16 @@ impl Default for Gallery {
 }
 
 /// A subheading and the row of content under it, `height` tall.
-fn group(ui: &mut Ui, rows: &mut Stack, title: &str, height: f32) -> Rect {
+fn group(ui: &mut Ui, rows: &mut Rows, title: &str, height: f32) -> Area {
     subheading(ui, rows, title);
     rows.row(height)
 }
 
 /// A subheading down `rows`, as tall as it wraps to (one line at least).
-fn subheading(ui: &mut Ui, rows: &mut Stack, title: &str) {
+fn subheading(ui: &mut Ui, rows: &mut Rows, title: &str) {
     let label = Label::subheading();
-    let rect = rows.row(label.height(ui, title, rows.width()).max(20.0));
-    label.show(ui, rect, title);
+    let row = rows.row(label.height(ui, title, rows.width()).max(20.0));
+    label.show(ui, row, title);
 }
 
 impl Gallery {
@@ -542,14 +774,15 @@ impl Gallery {
         }
         let window = Rect::new(0.0, 0.0, width, height);
         input.viewport = Some(input.viewport.unwrap_or(window));
-        let scrollbar = window.split_right(14.0, 0.0).1;
         let mut ui = std::mem::take(&mut self.ui);
         ui.theme = if self.sensorial {
             ui_kit_sensorial::theme()
         } else {
             kit::theme::theme(self.dark)
         };
-        ui.begin(input.clone());
+        let mut window = Area::begin(&mut ui, input.clone());
+        // What the dialog covers: the whole window, over the page.
+        let cover = window.scrolled(Axis::Vertical, 0.0, 0.0);
         if self.sensorial {
             let mut atmosphere = self.atmosphere.borrow_mut();
             let scrolled = self.scroll;
@@ -563,9 +796,11 @@ impl Gallery {
             if input.down && !self.was_down {
                 atmosphere.flash();
             }
-            ui_kit_sensorial::paint_backdrop(&mut ui, window);
+            drop(atmosphere);
+            ui_kit_sensorial::paint_backdrop(&mut ui, &window);
         }
         self.was_down = input.down;
+        let scrollbar = window.take_at_most(Side::Right, 14.0, 0.0);
         // Capture before content so a drag cannot activate an underlying control.
         if self.content_height > height && self.dialog.is_none() {
             let thumb = (height * height / self.content_height)
@@ -574,7 +809,8 @@ impl Gallery {
             let travel = (height - thumb).max(1.0);
             let range = (self.content_height - height).max(0.0);
             let offset = self.scroll / range.max(1.0) * travel;
-            let response = ui.interact("gallery-scrollbar", scrollbar);
+            let response =
+                scrollbar.canvas(&mut ui, |ui, rect| ui.interact("gallery-scrollbar", rect));
             match (response.active, input.pointer) {
                 (true, Some(pt)) => {
                     let grab = *self.scrollbar_grab.get_or_insert_with(|| {
@@ -591,13 +827,18 @@ impl Gallery {
         } else {
             self.scrollbar_grab = None;
         }
-        ui.clip = Some(window);
         // The page is a column at most 960 wide, kept 20 from the window's
-        // edges, laid out where it is on screen.
-        let column = Rect::new(0.0, 40.0 - self.scroll, width.max(320.0), 0.0)
-            .inset_by(Insets::symmetric(20.0, 0.0))
-            .center_horizontally(960.0);
-        let mut page = Stack::new(column, 16.0);
+        // edges (the scrollbar in the right one), less the room its cards'
+        // shadows take; it scrolls through the window. It is as long as
+        // it was last frame, with room to grow.
+        // Where the scrollbar would reach into a card's shadow, the column
+        // moves left of it rather than lose width.
+        let side = 20.0 + ((width.max(320.0) - 40.0 - 960.0) * 0.5).max(0.0) - Card::SHADOW.left;
+        let right = side - 14.0;
+        let (left, right) = (side + right.min(0.0), right.max(0.0));
+        let content = window.scrolled(Axis::Vertical, self.content_height + 20000.0, self.scroll);
+        let column = content.inset(Insets::new(left, 40.0, right, 0.0));
+        let mut page = Rows::page(column, 16.0);
         self.header(&mut ui, &mut page);
         self.navigation(&mut ui, &mut page);
         self.browser(&mut ui, &mut page);
@@ -615,17 +856,13 @@ impl Gallery {
         if self.content_height > height {
             let thumb = (height * height / self.content_height).max(24.0);
             let offset = self.scroll / (self.content_height - height).max(1.0) * (height - thumb);
-            let track = scrollbar.inset_by(Insets::new(5.0, 0.0, 2.0, 0.0));
             let border = ui.theme.palette.border;
-            kit::panel(
-                &mut ui,
-                track.split_top(offset, 0.0).1.split_top(thumb, 0.0).0,
-                border,
-                [0.0; 4],
-                4.0,
-            );
+            let track = scrollbar.inset(Insets::new(5.0, 0.0, 2.0, 0.0));
+            let (_, rest) = track.split_top(offset, 0.0);
+            let (thumb, _) = rest.split_top(thumb, 0.0);
+            kit::panel(&mut ui, &thumb, border, [0.0; 4], 4.0);
         }
-        self.dialog(&mut ui, window);
+        self.dialog(&mut ui, cover);
         let mut commands = ui.end().to_vec();
         if self.sensorial {
             commands = ui_kit_sensorial::lower(commands, &ui.theme.palette);
@@ -634,19 +871,20 @@ impl Gallery {
         commands
     }
 
-    fn section(&mut self, ui: &mut Ui, page: &mut Stack, title: &str) {
+    fn section(&mut self, ui: &mut Ui, page: &mut Rows, title: &str) {
         page.space(SECTION_SPACE);
         let row = page.row(section_heading_height(ui, title, page.width()));
         self.section_positions
-            .insert(title.into(), row.y + self.scroll);
+            .insert(title.into(), row.rect().y + self.scroll);
         section_heading(ui, row, title);
     }
 
-    fn card(&self, ui: &mut Ui, rect: Rect) {
-        Card::new().glass(self.glass).show(ui, rect);
+    /// A card in `area`, its shadow round it; returns the card's surface.
+    fn card(&self, ui: &mut Ui, area: Area) -> Area {
+        Card::new().glass(self.glass).show(ui, area)
     }
 
-    fn header(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn header(&mut self, ui: &mut Ui, page: &mut Rows) {
         // A wide page puts the theme controls beside the title, a narrow one under it.
         let wide = page.width() >= 920.0;
         // The title and the line under it, as tall as they wrap to.
@@ -667,22 +905,28 @@ impl Gallery {
         } else {
             words + 84.0
         });
+        // The rule under the header, along its foot.
+        let border = ui.theme.palette.border;
+        header.canvas(ui, |ui, rect| {
+            let y = rect.bottom() - 0.5;
+            line(ui, Point::new(rect.x, y), Point::new(rect.right(), y), 1.0, border);
+        });
         let (intro, controls) = if wide {
             header.split_right(460.0, 0.0)
         } else {
             header.split_top(words, 0.0)
         };
-        let mut intro = Strip::column(intro.split_left(480.0, 0.0).0, 8.0);
+        let mut intro = Line::column(intro.split_left(480.0, 0.0).0, 8.0);
         title.show(ui, intro.leading(title_height), TITLE);
         intro_label.show(ui, intro.leading(line_height), INTRO);
-        let [theme, glass] = if stacked {
-            let (theme, glass) = controls.split_top(84.0, 16.0);
-            [theme, glass]
+        let (theme, glass) = if stacked {
+            controls.split_top(84.0, 16.0)
         } else {
-            let each = ((controls.width - 20.0) / 2.0).min(220.0);
-            Flex::row(20.0).split(controls, [Size::Fixed(each); 2])
+            let each = ((controls.width() - 20.0) / 2.0).min(220.0);
+            let (theme, rest) = controls.split_left(each, 20.0);
+            (theme, rest.split_left(each, 0.0).0)
         };
-        let mut theme = Strip::column(theme, 6.0);
+        let mut theme = Line::column(theme, 6.0);
         Label::new()
             .size(13.0)
             .weight(500)
@@ -700,10 +944,7 @@ impl Gallery {
             self.sensorial = choice == 2;
         }
         let (caption, slider) = glass.split_top(32.0, 0.0);
-        let [caption, value] = Flex::row(4.0).split(
-            caption.split_bottom(20.0, 0.0).1,
-            [Size::FILL, Size::Fixed(56.0)],
-        );
+        let (caption, value) = caption.split_bottom(20.0, 0.0).1.split_right(56.0, 4.0);
         Label::new()
             .size(13.0)
             .weight(500)
@@ -719,17 +960,9 @@ impl Gallery {
             slider.split_top(38.0, 0.0).0,
             &mut self.glass,
         );
-        let border = ui.theme.palette.border;
-        line(
-            ui,
-            Point::new(header.x, header.bottom()),
-            Point::new(header.right(), header.bottom()),
-            1.0,
-            border,
-        );
     }
 
-    fn navigation(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn navigation(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "Navigation");
         let items = nav_items();
         let widths = [112.0, 116.0, 76.0, 120.0];
@@ -738,9 +971,10 @@ impl Gallery {
         // by its scrollbar.
         let inner = page.width() - 40.0;
         let bar_height = menu.height(ui, inner);
-        let card = page.row(332.0 + bar_height - 38.0);
-        self.card(ui, card);
-        let mut rows = Stack::new(card.inset(20.0), 12.0);
+        let list_height = Menu::vertical(&items).extent(ui);
+        let card = page.card(174.0 + list_height + bar_height - 38.0);
+        let card = self.card(ui, card);
+        let mut rows = Rows::new(card.pad(20.0), 12.0);
         subheading(ui, &mut rows, "Horizontal Menu");
         let bar = rows
             .row(bar_height)
@@ -752,19 +986,19 @@ impl Gallery {
         rows.space(6.0);
         subheading(ui, &mut rows, "Vertical Menu");
         let menu = Menu::vertical(&items);
-        let list = rows.row(menu.extent(ui)).split_left(240.0, 0.0).0;
+        let list = rows.row(list_height).split_left(240.0, 0.0).0;
         if let Some(id) = menu.show(ui, "vertical", list, &mut self.vertical_menu) {
             self.selected = id;
         }
     }
 
-    fn browser(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn browser(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "Browser Containers");
         paragraph(ui, page, "Presentation-only browser chrome and controlled tabs. The caller supplies addresses, panels, state, and behavior.");
-        let card = page.row(430.0);
-        self.card(ui, card);
+        let card = page.card(430.0);
+        let card = self.card(ui, card);
         let (heading, browser) = card
-            .inset_by(Insets::new(20.0, 16.0, 20.0, 26.0))
+            .inset(Insets::new(20.0, 16.0, 20.0, 26.0))
             .split_top(30.0, 14.0);
         // The badge keeps its width; the heading has what's left beside it.
         let (title, badge) = heading.split_right(135.0, 12.0);
@@ -785,7 +1019,7 @@ impl Gallery {
         );
         let (events, content) = Browser.show(ui, "browser", browser, &mut self.browser);
         self.interactions += events.len() as u32;
-        let mut text = Strip::column(content.inset_by(Insets::new(16.0, 74.0, 16.0, 0.0)), 10.0);
+        let mut text = Line::column(content.inset(Insets::new(16.0, 74.0, 16.0, 0.0)), 10.0);
         let current = match self.browser.current() {
             "" => "Open a page",
             page => page,
@@ -801,11 +1035,12 @@ impl Gallery {
             "The application can load this address into any renderer it owns."
         };
         let label = Label::muted().align(TextAlign::Center);
-        let height = label.height(ui, hint, text.rest().width).max(48.0);
-        label.show(ui, text.leading(height), hint);
+        let rest = text.rest();
+        let height = label.height(ui, hint, rest.width()).max(48.0);
+        label.show(ui, rest.split_top(height, 0.0).0, hint);
     }
 
-    fn buttons(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn buttons(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "1. Buttons");
         // Each group's buttons run on to another line where one hasn't room
         // for them, and the card grows by those lines.
@@ -816,18 +1051,32 @@ impl Gallery {
         let circles = Flow::new(&[46.0; 9], 46.0, 12.0);
         let tags = Flow::new(&[130.0, 136.0, 130.0, 100.0], 38.0, 12.0);
         let aspect = Flow::new(&[150.0, 238.0, 150.0], 38.0, 16.0);
+        // Each group is its subheading (as tall as it wraps to) and its
+        // buttons, 10 under it, with 10 and a group's space between groups;
+        // the card is as tall as they are, in its padding.
         let flows = [variants, sizes, states, circles, tags, aspect];
-        let extra: f32 = flows
+        let titles = [
+            "Variants",
+            "Sizes",
+            "States",
+            "Circular Buttons",
+            "Selectable Buttons (Tags / Filters)",
+            "Aspect Ratio Selector",
+        ];
+        let groups: f32 = flows
             .iter()
-            .zip([38.0, 46.0, 38.0, 46.0, 38.0, 38.0])
-            .map(|(flow, line)| flow.height(width) - line)
+            .zip(titles)
+            .map(|(flow, title)| {
+                Label::subheading().height(ui, title, width).max(20.0) + 10.0 + flow.height(width)
+            })
             .sum();
-        let card = page.row(572.0 + extra);
-        self.card(ui, card);
-        let mut rows = Stack::new(card.inset(20.0), 10.0);
-        let mut row = variants
-            .place(group(ui, &mut rows, "Variants", variants.height(width)))
-            .into_iter();
+        let card = page.card(40.0 + groups + (flows.len() - 1) as f32 * (10.0 + GROUP_SPACE));
+        let card = self.card(ui, card);
+        let mut rows = Rows::new(card.pad(20.0), 10.0);
+        let mut row = Pieces::flow(
+            group(ui, &mut rows, "Variants", variants.height(width)),
+            &variants,
+        );
         for (i, (label, _, variant)) in [
             ("Primary", 98.0, ButtonVariant::Primary),
             ("Secondary", 116.0, ButtonVariant::Secondary),
@@ -837,15 +1086,13 @@ impl Gallery {
         .into_iter()
         .enumerate()
         {
-            let room = row.next().unwrap_or_default();
+            let room = row.next();
             Button::new(label)
                 .variant(variant)
                 .show(ui, &format!("variant-{i}"), room);
         }
         rows.space(GROUP_SPACE);
-        let mut row = sizes
-            .place(group(ui, &mut rows, "Sizes", sizes.height(width)))
-            .into_iter();
+        let mut row = Pieces::flow(group(ui, &mut rows, "Sizes", sizes.height(width)), &sizes);
         for (i, (label, h, w, size)) in [
             ("Small", 30.0, 76.0, 13.0),
             ("Medium", 38.0, 102.0, 14.0),
@@ -854,7 +1101,7 @@ impl Gallery {
         .into_iter()
         .enumerate()
         {
-            let rect = row.next().unwrap_or_default().align(
+            let rect = row.next().align(
                 w,
                 h,
                 HorizontalAlignment::Left,
@@ -865,10 +1112,8 @@ impl Gallery {
                 .show(ui, &format!("size-{i}"), rect);
         }
         rows.space(GROUP_SPACE);
-        let mut row = states
-            .place(group(ui, &mut rows, "States", states.height(width)))
-            .into_iter();
-        let mut next = || row.next().unwrap_or_default();
+        let mut row = Pieces::flow(group(ui, &mut rows, "States", states.height(width)), &states);
+        let mut next = || row.next();
         Button::new("Disabled")
             .disabled(true)
             .show(ui, "disabled", next());
@@ -912,9 +1157,10 @@ impl Gallery {
             self.timeout = Some(self.time + 3.0);
         }
         rows.space(GROUP_SPACE);
-        let mut row = circles
-            .place(group(ui, &mut rows, "Circular Buttons", circles.height(width)))
-            .into_iter();
+        let mut row = Pieces::flow(
+            group(ui, &mut rows, "Circular Buttons", circles.height(width)),
+            &circles,
+        );
         for (i, (content, size, variant, disabled)) in [
             (Err("S"), 30.0, ButtonVariant::Primary, false),
             (Err("M"), 38.0, ButtonVariant::Primary, false),
@@ -929,7 +1175,7 @@ impl Gallery {
         .into_iter()
         .enumerate()
         {
-            let rect = row.next().unwrap_or_default().align(
+            let rect = row.next().align(
                 size,
                 size,
                 HorizontalAlignment::Left,
@@ -947,15 +1193,16 @@ impl Gallery {
                 .show(ui, &format!("circle-{i}"), rect);
         }
         rows.space(GROUP_SPACE);
-        let mut row = tags
-            .place(group(
+        let mut row = Pieces::flow(
+            group(
                 ui,
                 &mut rows,
                 "Selectable Buttons (Tags / Filters)",
                 tags.height(width),
-            ))
-            .into_iter();
-        let mut next = || row.next().unwrap_or_default();
+            ),
+            &tags,
+        );
+        let mut next = || row.next();
         let tag = |selected: bool, label: &'static str| {
             let button = Button::new(label);
             if selected {
@@ -976,10 +1223,11 @@ impl Gallery {
             .disabled(true)
             .show(ui, "tag-disabled", next());
         rows.space(GROUP_SPACE);
-        let mut row = aspect
-            .place(group(ui, &mut rows, "Aspect Ratio Selector", aspect.height(width)))
-            .into_iter();
-        let mut next = || row.next().unwrap_or_default();
+        let mut row = Pieces::flow(
+            group(ui, &mut rows, "Aspect Ratio Selector", aspect.height(width)),
+            &aspect,
+        );
+        let mut next = || row.next();
         Dropdown::new(&RATIOS).show(ui, "aspect", next(), &mut self.aspect);
         Label::muted().size(13.0).show(
             ui,
@@ -995,7 +1243,7 @@ impl Gallery {
         );
     }
 
-    fn forms(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn forms(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "2. Form Controls");
         // Under 500 wide, a caption goes above its control rather than
         // beside it, and paired controls one under the other.
@@ -1013,9 +1261,11 @@ impl Gallery {
         };
         // The text editor is as tall as its text wraps to, 40 in from the right.
         let rich_height = self.rich.height_in(ui, inner - 40.0);
-        let card = page.row(1396.0 + rich_height + (hint_height - 22.0) + stacked);
-        self.card(ui, card);
-        let mut rows = Stack::new(card.inset(20.0), 8.0);
+        // (The rows below come to 1364 and the padding 40: the editor had
+        // run 8 into the padding before its room was cut from the card.)
+        let card = page.card(1404.0 + rich_height + (hint_height - 22.0) + stacked);
+        let card = self.card(ui, card);
+        let mut rows = Rows::new(card.pad(20.0), 8.0);
         // The username's hint sits right under its field.
         let (username, hint) = field(ui, &mut rows, narrow, "Username", 40.0 + hint_height)
             .split_top(38.0, 2.0);
@@ -1069,16 +1319,13 @@ impl Gallery {
         );
         rows.space(GROUP_SPACE);
         // The rest of the form is 500 wide.
-        let divider = rows.row(0.0).split_left(500.0, 0.0).0;
+        let divider = rows.row(1.0).split_left(500.0, 0.0).0;
         let border = ui.theme.palette.border;
-        line(
-            ui,
-            Point::new(divider.x, divider.y),
-            Point::new(divider.right(), divider.y),
-            1.0,
-            border,
-        );
-        rows.space(8.0);
+        divider.canvas(ui, |ui, rect| {
+            let y = rect.y + 0.5;
+            line(ui, Point::new(rect.x, y), Point::new(rect.right(), y), 1.0, border);
+        });
+        rows.space(7.0);
         let otp = OtpInput::new(6);
         let (code, value) = group(ui, &mut rows, "One-Time Password (OTP)", 70.0)
             .split_left(500.0, 0.0)
@@ -1158,12 +1405,12 @@ impl Gallery {
         self.inline_color.show(ui, "inline", picker);
         rows.space(GROUP_SPACE);
         let editor = group(ui, &mut rows, "Editable Text / WYSIWYG", rich_height)
-            .inset_by(Insets::new(0.0, 0.0, 40.0, 0.0));
+            .inset(Insets::new(0.0, 0.0, 40.0, 0.0));
         self.rich
             .show(ui, "rich", editor, &mut self.rich_metrics, self.time);
     }
 
-    fn feedback(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn feedback(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "3. Feedback & Badges");
         // Badges and spinners run on to another line where one hasn't room,
         // and the card grows by those lines.
@@ -1206,13 +1453,13 @@ impl Gallery {
             .sum::<f32>()
             + spinners.height(inner)
             - 32.0;
-        let card = page.row(620.0 + extra);
-        self.card(ui, card);
-        let mut rows = Stack::new(card.inset(20.0), 12.0);
+        let card = page.card(620.0 + extra);
+        let card = self.card(ui, card);
+        let mut rows = Rows::new(card.pad(20.0), 12.0);
         subheading(ui, &mut rows, "Badges (Variants, Sizes & Styles)");
         for ((caption, _, height, large), flow) in badge_rows.into_iter().zip(&badge_flows) {
-            let mut row = flow.place(rows.row(flow.height(inner))).into_iter();
-            let mut next = || row.next().unwrap_or_default();
+            let mut row = Pieces::flow(rows.row(flow.height(inner)), flow);
+            let mut next = || row.next();
             Label::muted()
                 .size(13.0)
                 .ellipsis()
@@ -1233,12 +1480,12 @@ impl Gallery {
         for (title, body, variant) in notes {
             let note = Notification::new(variant);
             let height = note.height(ui, title, body, rows.width());
-            note.show(ui, Area::root(rows.row(height)), title, body);
+            note.show(ui, rows.row(height), title, body);
         }
         subheading(ui, &mut rows, "Spinners (Sizes & Variants)");
-        let mut row = spinners.place(rows.row(spinners.height(inner))).into_iter();
+        let mut row = Pieces::flow(rows.row(spinners.height(inner)), &spinners);
         for (size, label) in [(16.0, "Small"), (24.0, "Medium"), (32.0, "Large")] {
-            let (spinner, caption) = row.next().unwrap_or_default().split_left(32.0, 12.0);
+            let (spinner, caption) = row.next().split_left(32.0, 12.0);
             Spinner::new(size).show(ui, spinner, self.time);
             Label::muted().size(13.0).show(ui, caption, label);
         }
@@ -1248,20 +1495,20 @@ impl Gallery {
         let inner = page.width() - 40.0;
         let about = Label::muted().height(ui, ABOUT, inner).max(44.0);
         let buttons = Flow::new(&[210.0, 250.0], 38.0, 12.0);
-        let card = page.row(16.0 + about + 10.0 + buttons.height(inner) + 20.0);
-        self.card(ui, card);
-        let mut rows = Stack::new(card.inset_by(Insets::new(20.0, 16.0, 20.0, 20.0)), 10.0);
+        let card = page.card(16.0 + about + 10.0 + buttons.height(inner) + 20.0);
+        let card = self.card(ui, card);
+        let mut rows = Rows::new(card.inset(Insets::new(20.0, 16.0, 20.0, 20.0)), 10.0);
         Label::muted().show(ui, rows.row(about), ABOUT);
-        let mut row = buttons.place(rows.row(buttons.height(inner))).into_iter();
+        let mut row = Pieces::flow(rows.row(buttons.height(inner)), &buttons);
         if Button::new("Open Standard Modal")
-            .show(ui, "modal", row.next().unwrap_or_default())
+            .show(ui, "modal", row.next())
             .clicked
         {
             self.dialog = Some(Dialog::Modal);
         }
         if Button::new("Launch Dynamic Form Demo")
             .variant(ButtonVariant::Outline)
-            .show(ui, "survey", row.next().unwrap_or_default())
+            .show(ui, "survey", row.next())
             .clicked
         {
             self.survey.reset();
@@ -1269,7 +1516,7 @@ impl Gallery {
         }
     }
 
-    fn metrics(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn metrics(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "5. Metric & Data Visualization");
         let time = self.time;
         let values = [
@@ -1312,23 +1559,29 @@ impl Gallery {
         let subheading = |ui: &Ui, column: &mut Column, above: f32, title: &'static str| {
             let height = heading(ui, title);
             column.push(above, height, move |ui, area| {
-                Label::subheading().show(ui, area.rect(), title);
+                Label::subheading().show(ui, area, title);
             });
         };
         subheading(ui, &mut column, 0.0, "Metric Cards (Directly using Card)");
         let columns = if page.width() >= 750.0 { 3 } else { 2 };
-        // Each row as tall as its tallest card is at the cells' width.
-        let cell = (width - 20.0 * (columns - 1) as f32) / columns as f32;
+        // Each row as tall as its tallest card is at the cells' width. The
+        // cards' shadows share the 20 between them: each cell holds its
+        // card's shadow, so the cells are that much closer.
+        let (across, down) = (
+            20.0 - Card::SHADOW.horizontal(),
+            20.0 - Card::SHADOW.vertical(),
+        );
+        let cell = (width - across * (columns - 1) as f32) / columns as f32;
         let tallest = cards.iter().map(|c| c.height(ui, cell)).fold(0.0, f32::max);
         let lines = cards.len().div_ceil(columns);
         let glass = self.glass;
         column.push(
             20.0,
-            lines as f32 * (tallest + 20.0) - 20.0,
+            lines as f32 * (tallest + down) - down,
             move |ui, area| {
                 let mut cards = cards.iter();
-                for line in area.even(Axis::Vertical, lines, 20.0) {
-                    for tile in line.even(Axis::Horizontal, columns, 20.0) {
+                for line in area.even(Axis::Vertical, lines, down) {
+                    for tile in line.even(Axis::Horizontal, columns, across) {
                         if let Some(metric) = cards.next() {
                             metric.show(ui, tile, glass);
                         }
@@ -1338,12 +1591,13 @@ impl Gallery {
         );
         subheading(ui, &mut column, 42.0, "Progress Bars");
         column.push(12.0, 72.0, |ui, area| {
-            let progress = area.rect().split_left(400.0, 0.0).0;
-            let mut bars = Stack::new(progress, 30.0);
+            let progress = area.split_left(400.0, 0.0).0;
+            let mut bars = Rows::new(progress, 30.0);
             ProgressBar::new().show(ui, bars.row(8.0), 0.3);
             let (bar, captions) = bars.row(34.0).split_top(8.0, 6.0);
             ProgressBar::new().show(ui, bar, 0.65);
-            let [start, goal] = Flex::row(0.0).split(captions, [Size::FILL; 2]);
+            let mut halves = captions.even(Axis::Horizontal, 2, 0.0).into_iter();
+            let (start, goal) = (halves.next().unwrap(), halves.next().unwrap());
             Label::muted().size(12.0).show(ui, start, "Start");
             Label::muted()
                 .size(12.0)
@@ -1352,7 +1606,8 @@ impl Gallery {
         });
         subheading(ui, &mut column, 22.0, "Sparklines (Trend Lines)");
         column.push(12.0, 55.0, |ui, area| {
-            let [first, second] = Flex::row(24.0).split(area.rect(), [Size::FILL; 2]);
+            let mut halves = area.even(Axis::Horizontal, 2, 24.0).into_iter();
+            let (first, second) = (halves.next().unwrap(), halves.next().unwrap());
             Sparkline::new().show(ui, first, &[10.0, 15.0, 8.0, 25.0, 18.0, 30.0]);
             Sparkline::new().color(SUCCESS).show(
                 ui,
@@ -1378,24 +1633,28 @@ impl Gallery {
             UNITS.iter().map(|(_, size)| tall(*size)).sum::<f32>() + 8.0
         };
         column.push(12.0, units_height, move |ui, area| {
-            let rect = area.rect();
-            let mut row = Strip::row(rect, 10.0);
-            let mut lines = Strip::column(rect, 4.0);
+            let mut line = if side_by_side {
+                Line::row(area, 10.0)
+            } else {
+                Line::column(area, 4.0)
+            };
             for ((v, size), natural) in UNITS.iter().zip(natural) {
-                let room = if side_by_side {
-                    row.leading(if roomy { 200.0 } else { natural })
+                let room = line.leading(if !side_by_side {
+                    tall(*size)
+                } else if roomy {
+                    200.0
                 } else {
-                    lines.leading(tall(*size))
-                };
+                    natural
+                });
                 unit(*size).show(ui, room, v);
             }
         });
-        let card = page.row(column.height() + 40.0);
-        self.card(ui, card);
-        column.show(ui, Area::root(card.inset(20.0)));
+        let card = page.card(column.height() + 40.0);
+        let card = self.card(ui, card);
+        column.show(ui, card.pad(20.0));
     }
 
-    fn table(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn table(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "6. Table Component");
         // The options run on to another line where one hasn't room for them.
         const OPTIONS: usize = 5;
@@ -1404,8 +1663,8 @@ impl Gallery {
         let lines = OPTIONS.div_ceil(per_line);
         let options_height = lines as f32 * 36.0 - 8.0;
         let each = ((inner - 4.0 * (per_line - 1) as f32) / per_line as f32).min(156.0);
-        let card = page.row(options_height + 366.0);
-        self.card(ui, card);
+        let card = page.card(options_height + 366.0);
+        let card = self.card(ui, card);
         let flags: [(&str, &mut bool); OPTIONS] = [
             ("Striped", &mut self.table.striped),
             ("Hoverable", &mut self.table.hoverable),
@@ -1413,12 +1672,12 @@ impl Gallery {
             ("Borderless", &mut self.table.borderless),
             ("Loading", &mut self.table.loading),
         ];
-        let (options, area) = card.inset(20.0).split_top(options_height, 20.0);
-        let mut options = Stack::new(options, 8.0);
-        let mut line = Strip::row(options.row(28.0), 4.0);
+        let (options, area) = card.pad(20.0).split_top(options_height, 20.0);
+        let mut options = Rows::new(options, 8.0);
+        let mut line = Line::row(options.row(28.0), 4.0);
         for (i, (label, value)) in flags.into_iter().enumerate() {
             if i > 0 && i % per_line == 0 {
-                line = Strip::row(options.row(28.0), 4.0);
+                line = Line::row(options.row(28.0), 4.0);
             }
             Checkbox::new().show(
                 ui,
@@ -1485,7 +1744,7 @@ impl Gallery {
         );
     }
 
-    fn planning(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn planning(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "7. Planning Components");
         paragraph(ui, page, "Reusable workflow and scheduling views. Drag pipeline cards between columns; use Shift-click for multi-selection.");
         let columns = [
@@ -1496,14 +1755,14 @@ impl Gallery {
             PipelineColumn::new("done", "Done"),
         ];
         let board = PipelineBoard::new(&columns);
-        let card = page.row(20.0 + 26.0 + 20.0 + board.height(&self.pipeline, page.width() - 40.0) + 20.0);
-        self.card(ui, card);
-        let (title, area) = card.inset(20.0).split_top(26.0, 20.0);
+        let card = page.card(20.0 + 26.0 + 20.0 + board.height(&self.pipeline, page.width() - 40.0) + 20.0);
+        let card = self.card(ui, card);
+        let (title, area) = card.pad(20.0).split_top(26.0, 20.0);
         Label::heading(18.0).show(ui, title, "PipelineBoard");
         let response = board.show(
             ui,
             "pipeline",
-            Area::root(area),
+            area,
             &mut self.pipeline,
             &mut self.pipeline_state,
             self.shift,
@@ -1515,10 +1774,11 @@ impl Gallery {
         page.space(8.0);
         const DAYS: [&str; 6] = ["Aug 11", "Aug 12", "Aug 13", "Aug 14", "Aug 15", "Aug 16"];
         let timeline = Timeline::new(&DAYS).zoom(self.timeline_zoom);
-        let card = page.row(66.0 + timeline.height(&self.timeline) + 32.0);
-        self.card(ui, card);
-        let mut header = Strip::row(
-            card.inset_by(Insets::new(20.0, 16.0, 20.0, 0.0))
+        let card = page.card(66.0 + timeline.height(&self.timeline) + 32.0);
+        let card = self.card(ui, card);
+        let (top, body) = card.split_top(66.0, 0.0);
+        let mut header = Line::row(
+            top.inset(Insets::new(20.0, 16.0, 20.0, 0.0))
                 .split_top(32.0, 0.0)
                 .0,
             12.0,
@@ -1526,7 +1786,7 @@ impl Gallery {
         // Where the title hasn't room beside two "Zoom" buttons, they are
         // only their icons.
         let title = Label::heading(18.0);
-        let wide = header.rest().width >= 98.0 + 96.0 + 24.0 + title.width(ui, "Timeline");
+        let wide = header.remaining() >= 98.0 + 96.0 + 24.0 + title.width(ui, "Timeline");
         let zoom = |icon| {
             if wide {
                 Button::new("Zoom").icon(icon)
@@ -1553,13 +1813,13 @@ impl Gallery {
         timeline.show(
             ui,
             "timeline",
-            card.inset_by(Insets::new(20.0, 66.0, 20.0, 32.0)),
+            body.inset(Insets::new(20.0, 0.0, 20.0, 32.0)),
             &mut self.timeline,
             &mut self.timeline_state,
         );
     }
 
-    fn curve_editor(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn curve_editor(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "10. Curve Editor");
         paragraph(
             ui,
@@ -1578,9 +1838,9 @@ impl Gallery {
         let heading_label = Label::heading(18.0);
         let beside = width >= heading_label.width(ui, "CurveEditor") + 12.0 + 220.0;
         let title_height = if beside { 26.0 } else { 26.0 + 4.0 + 20.0 };
-        let card = page.row(20.0 + title_height + 16.0 + height + 20.0);
-        self.card(ui, card);
-        let (title, area) = card.inset(20.0).split_top(title_height, 16.0);
+        let card = page.card(20.0 + title_height + 16.0 + height + 20.0);
+        let card = self.card(ui, card);
+        let (title, area) = card.pad(20.0).split_top(title_height, 16.0);
         let (heading, readout) = if beside {
             title.split_right(220.0, 12.0)
         } else {
@@ -1609,7 +1869,7 @@ impl Gallery {
         );
     }
 
-    fn morph_reel(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn morph_reel(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "11. Morph Reel");
         paragraph(
             ui,
@@ -1632,24 +1892,32 @@ impl Gallery {
         let state_rows = (REEL_STATES as f32 / per_row).ceil();
         let states_height = state_rows * 30.0 + (state_rows - 1.0) * 6.0;
         let side_height = 194.0 + 7.0 * 10.0 + 8.0 + GROUP_SPACE + states_height;
-        let card = page.row(
+        let card = page.card(
             40.0 + if stacked {
                 stage_size + 24.0 + side_height
             } else {
                 side_height.max(520.0)
             },
         );
-        self.card(ui, card);
-        let inner = card.inset(20.0);
+        let card = self.card(ui, card);
+        let inner = card.pad(20.0);
         let (stage, side) = if stacked {
             let (stage, side) = inner.split_top(stage_size, 24.0);
-            (stage.center_horizontally(stage_size), side)
+            let height = stage.height();
+            let stage = stage.align(
+                stage_size,
+                height,
+                HorizontalAlignment::Center,
+                VerticalAlignment::Top,
+            );
+            (stage, side)
         } else {
             inner.split_left(stage_size, 24.0)
         };
         MorphReel::new(&self.reel).show(ui, stage, self.reel_time);
 
-        let mut rows = Stack::new(side, 10.0);
+        let side_rect = side.rect();
+        let mut rows = Rows::new(side, 10.0);
         Label::heading(18.0).show(ui, rows.row(26.0), "MorphReel");
         let beat = self.reel_time / beat_length;
         let whole = (beat.floor() as usize).min(REEL_BEATS as usize - 1);
@@ -1673,7 +1941,7 @@ impl Gallery {
             self.reel_playing = false;
             self.reel_time = scrub.clamp(0.0, REEL_BEATS - 1e-3) * beat_length;
         }
-        let mut controls = Strip::row(rows.row(38.0), 8.0);
+        let mut controls = Line::row(rows.row(38.0), 8.0);
         if Button::icon_only(Icon::ChevronLeft)
             .variant(ButtonVariant::Secondary)
             .show(ui, "reel-back", controls.leading(38.0))
@@ -1721,9 +1989,11 @@ impl Gallery {
                     .map(|(beat, state)| (beat, state.name())),
             )
             .collect();
-        let grid = Grid::fit(side, STATE_CELL, 6.0).with_cell_height(30.0);
+        let grid = Grid::fit(side_rect, STATE_CELL, 6.0).with_cell_height(30.0);
         let area = rows.row(grid.height(states.len()));
-        let grid = Grid::fit(area, STATE_CELL, 6.0).with_cell_height(30.0);
+        let grid = Grid::fit(area.rect(), STATE_CELL, 6.0).with_cell_height(30.0);
+        let cells: Vec<Rect> = (0..states.len()).map(|i| grid.cell(i)).collect();
+        let mut cells = Pieces::new(area, &cells);
         for (i, (start, name)) in states.iter().enumerate() {
             let current = self.reel.state_at(self.reel_time).name() == *name;
             let variant = if current {
@@ -1735,7 +2005,7 @@ impl Gallery {
                 .variant(variant)
                 .font_size(13.0)
                 .padding(8.0)
-                .show(ui, &format!("reel-state-{i}"), grid.cell(i))
+                .show(ui, &format!("reel-state-{i}"), cells.next())
                 .clicked
             {
                 self.reel_playing = false;
@@ -1744,7 +2014,7 @@ impl Gallery {
         }
     }
 
-    fn bills(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn bills(&mut self, ui: &mut Ui, page: &mut Rows) {
         self.section(ui, page, "8. Bill Component");
         paragraph(ui, page, "Streamlined, display-only bill component displaying item breakdown, quantity, unit cost, and aligned total sum.");
         let active = [
@@ -1807,9 +2077,9 @@ impl Gallery {
             .map(|row| row.iter().map(|b| b.height(ui, width)).fold(0.0, f32::max))
             .collect();
         let gaps = 20.0 * rows.len().saturating_sub(1) as f32;
-        let card = page.row(rows.iter().sum::<f32>() + gaps + insets.vertical());
-        self.card(ui, card);
-        let mut inside = Area::root(card).inset(insets);
+        let card = page.card(rows.iter().sum::<f32>() + gaps + insets.vertical());
+        let card = self.card(ui, card);
+        let mut inside = card.inset(insets);
         for (row, height) in bills.chunks(columns).zip(rows) {
             let Some(band) = inside.take(Side::Top, height, 20.0) else {
                 break;
@@ -1826,14 +2096,14 @@ impl Gallery {
         }
     }
 
-    fn graphs(&mut self, ui: &mut Ui, page: &mut Stack) {
+    fn graphs(&mut self, ui: &mut Ui, page: &mut Rows) {
         let time = self.time;
         self.section(ui, page, "9. Graph Components");
         paragraph(ui, page, "Interactive graph visualization components utilizing custom CSS grids, animated SVGs, and level-based auto-layout. Click nodes to select/focus.");
 
         let muted = ui.theme.palette.muted;
-        let card = page.row(410.0);
-        let area = self.graph_card(ui, card, "Flow Graph (CI/CD Pipeline)", None);
+        let card = page.card(410.0);
+        let (controls, area) = self.graph_card(ui, card, "Flow Graph (CI/CD Pipeline)", None);
         let nodes = [
             FlowNode::new(
                 "checkout",
@@ -1878,7 +2148,7 @@ impl Gallery {
             GraphEdge::new(2, 3, INFO).label("Passed"),
             GraphEdge::new(3, 4, INFO),
         ];
-        self.flow_camera.controls(ui, "flow", controls(card));
+        self.flow_camera.controls(ui, "flow", controls);
         FlowGraph::new(&nodes, &edges, 900.0, 320.0).show(
             ui,
             "flow",
@@ -1889,10 +2159,10 @@ impl Gallery {
         );
         page.space(GRAPH_SPACE);
 
-        let card = page.row(460.0);
-        self.card(ui, card);
-        let mut column = Strip::column(card.inset_by(Insets::new(20.0, 18.0, 20.0, 24.0)), 18.0);
-        let mut header = Strip::row(column.leading(30.0), 40.0);
+        let card = page.card(460.0);
+        let card = self.card(ui, card);
+        let mut column = Line::column(card.inset(Insets::new(20.0, 18.0, 20.0, 24.0)), 18.0);
+        let mut header = Line::row(column.leading(30.0), 40.0);
         Checkbox::new().show(
             ui,
             "tree-edit",
@@ -1913,8 +2183,8 @@ impl Gallery {
         );
         page.space(GRAPH_SPACE);
 
-        let card = page.row(528.0);
-        let area = self.graph_card(
+        let card = page.card(528.0);
+        let (controls, area) = self.graph_card(
             ui,
             card,
             "Network Graph (Mesh Topology)",
@@ -1935,7 +2205,7 @@ impl Gallery {
             GraphEdge::new(3, 4, INFO).animated().label("Sync"),
             GraphEdge::new(0, 4, muted),
         ];
-        self.network_camera.controls(ui, "network", controls(card));
+        self.network_camera.controls(ui, "network", controls);
         NetworkGraph::new(&nodes, &edges).show(
             ui,
             "network",
@@ -1946,11 +2216,13 @@ impl Gallery {
         );
         page.space(GRAPH_SPACE);
 
-        let card = page.row(370.0);
-        self.card(ui, card);
+        let card = page.card(370.0);
+        let card = self.card(ui, card);
+        let (heading, stage_room) = card.split_top(70.0, 0.0);
         Label::heading(18.0).ellipsis().show(
             ui,
-            card.inset_by(Insets::new(20.0, 18.0, 20.0, 0.0))
+            heading
+                .inset(Insets::new(20.0, 18.0, 20.0, 0.0))
                 .split_top(30.0, 0.0)
                 .0,
             "Node & Edge Shapes Playground",
@@ -1958,11 +2230,14 @@ impl Gallery {
         // Nodes sit at fractions of the stage, by their top-left corner.
         // Where the stage has room for the four side by side they're spread
         // across it; where it hasn't, they step down it one under another.
-        let spread = card.width - 170.0 >= 550.0;
-        let stage = card
-            .inset_by(Insets::new(28.0, 70.0, if spread { 142.0 } else { 20.0 }, 0.0))
-            .split_top(220.0, 0.0)
-            .0;
+        let spread = stage_room.width() - 170.0 >= 550.0;
+        let room = stage_room.inset(Insets::new(
+            28.0,
+            0.0,
+            if spread { 142.0 } else { 20.0 },
+            0.0,
+        ));
+        let stage = room.rect().split_top(220.0, 0.0).0;
         let step = (stage.width - 124.0).max(0.0) / 3.0;
         let shapes: Vec<(Rect, &str, NodeShape)> = [
             (0.04, 0.35, "Box", NodeShape::Box),
@@ -1979,7 +2254,7 @@ impl Gallery {
                 (i as f32 * step, i as f32 * (stage.height - 44.0) / 3.0)
             };
             (
-                // Cut from the stage, so a node never runs off it.
+                // Each node's label slot, kept on the stage.
                 stage
                     .split_left(x, 0.0)
                     .1
@@ -1994,40 +2269,52 @@ impl Gallery {
             )
         })
         .collect();
-        for pair in shapes.windows(2) {
-            let (from, to) = (pair[0].0, pair[1].0);
-            kit::elbow(
-                ui,
-                Point::new(from.right(), from.y + from.height * 0.5),
-                Point::new(to.x, to.y + to.height * 0.5),
-                2.0,
-                INFO,
-            );
-        }
-        for (i, (rect, label, shape)) in shapes.iter().enumerate() {
+        room.canvas(ui, |ui, _| {
+            for pair in shapes.windows(2) {
+                let (from, to) = (pair[0].0, pair[1].0);
+                kit::elbow(
+                    ui,
+                    Point::new(from.right(), from.y + from.height * 0.5),
+                    Point::new(to.x, to.y + to.height * 0.5),
+                    2.0,
+                    INFO,
+                );
+            }
+        });
+        // Each node's room is its outline round its slot, seen through the
+        // stage.
+        let rooms: Vec<Area> = shapes
+            .iter()
+            .map(|(slot, _, shape)| {
+                let (w, h) = GraphNode::new(*shape).outline(slot.width, slot.height);
+                let middle = Point::new(slot.x + slot.width * 0.5, slot.y + slot.height * 0.5);
+                at(&room, Rect::new(middle.x - w * 0.5, middle.y - h * 0.5, w, h))
+            })
+            .collect();
+        for (i, ((_, label, shape), room)) in shapes.iter().zip(rooms).enumerate() {
             if GraphNode::new(*shape)
                 .selected(self.selected == *label)
-                .show(ui, &format!("graph-3-{i}"), *rect, label)
+                .show(ui, &format!("graph-3-{i}"), room, label)
             {
                 self.selected = label.to_string();
             }
         }
         page.space(GRAPH_SPACE);
 
-        let card = page.row(400.0);
-        self.card(ui, card);
+        let card = page.card(400.0);
+        let card = self.card(ui, card);
         let slices = [
             PieSlice::new("Direct", 0.45, INFO),
             PieSlice::new("Referral", 0.33, SUCCESS),
             PieSlice::new("Social", 0.22, WARNING),
         ];
         for (i, half) in card
-            .inset_by(Insets::new(20.0, 20.0, 20.0, 42.0))
-            .columns(2, 0.0)
+            .inset(Insets::new(20.0, 20.0, 20.0, 42.0))
+            .even(Axis::Horizontal, 2, 0.0)
             .into_iter()
             .enumerate()
         {
-            let mut column = Strip::column(half.split_left(400.0, 0.0).0, 0.0);
+            let mut column = Line::column(half.split_left(400.0, 0.0).0, 0.0);
             Label::heading(18.0).ellipsis().show(
                 ui,
                 column.leading(28.0),
@@ -2035,11 +2322,12 @@ impl Gallery {
             );
             let legend = column.trailing(30.0);
             column.skip_leading(16.0);
-            let chart = column
-                .rest()
-                .split_left(320.0, 0.0)
-                .0
-                .centered(216.0, 216.0);
+            let chart = column.rest().split_left(320.0, 0.0).0.align(
+                216.0,
+                216.0,
+                HorizontalAlignment::Center,
+                VerticalAlignment::Center,
+            );
             let pie = PieChart::new(&slices);
             let pie = if i == 1 {
                 pie.donut().center_label("75%")
@@ -2051,9 +2339,9 @@ impl Gallery {
         }
         page.space(GRAPH_SPACE);
 
-        let card = page.row(390.0);
-        self.card(ui, card);
-        let mut rows = Strip::column(card.inset(20.0), 18.0);
+        let card = page.card(390.0);
+        let card = self.card(ui, card);
+        let mut rows = Line::column(card.pad(20.0), 18.0);
         Label::heading(18.0)
             .ellipsis()
             .show(ui, rows.leading(28.0), "Stacked Bar Charts");
@@ -2070,7 +2358,7 @@ impl Gallery {
         horizontal.show(
             ui,
             rows.leading(horizontal.extent())
-                .inset_by(Insets::new(0.0, 0.0, 16.0, 0.0)),
+                .inset(Insets::new(0.0, 0.0, 16.0, 0.0)),
         );
         // The columns stand on the bottom of the card, their heading just above the tallest.
         let years = [
@@ -2089,26 +2377,33 @@ impl Gallery {
             rows.trailing(20.0),
             "Vertical Stacked Bar Chart (Absolute Values)",
         );
-        vertical.show(ui, chart.inset_by(Insets::new(44.0, 0.0, 0.0, 0.0)));
+        vertical.show(ui, chart.inset(Insets::new(44.0, 0.0, 0.0, 0.0)));
     }
 
-    /// A graph card with its title and optional subtitle; returns the area
-    /// under them for the graph.
-    fn graph_card(&self, ui: &mut Ui, card: Rect, title: &str, subtitle: Option<&str>) -> Rect {
-        self.card(ui, card);
-        let mut column = Strip::column(card.inset_by(Insets::new(20.0, 18.0, 20.0, 20.0)), 4.0);
+    /// A graph card in `area` with its title and optional subtitle; returns
+    /// the room for its zoom controls, at its top right, and the area under
+    /// the titles for the graph.
+    fn graph_card(
+        &self,
+        ui: &mut Ui,
+        area: Area,
+        title: &str,
+        subtitle: Option<&str>,
+    ) -> (Area, Area) {
+        let mut card = self.card(ui, area);
         // The title keeps clear of the zoom controls; it and the subtitle
         // are as tall as they wrap to, and the graph has what's left.
-        let width = column.rest().width;
+        let width = card.width() - 40.0;
         let heading = Label::heading(18.0);
         let height = heading.height(ui, title, width - 160.0).max(30.0);
-        heading.show(
-            ui,
-            column
-                .leading(height)
-                .inset_by(Insets::new(0.0, 0.0, 160.0, 0.0)),
-            title,
-        );
+        let band = card.take_at_most(Side::Top, 18.0 + height, 4.0);
+        let (title_room, side) = band.split_right(180.0, 0.0);
+        let controls = side
+            .inset(Insets::new(0.0, 14.0, 14.0, 0.0))
+            .split_top(30.0, 0.0)
+            .0;
+        heading.show(ui, title_room.inset(Insets::new(20.0, 18.0, 0.0, 0.0)), title);
+        let mut column = Line::column(card.inset(Insets::new(20.0, 0.0, 20.0, 20.0)), 4.0);
         match subtitle {
             Some(subtitle) => {
                 let line = Label::muted().size(13.0);
@@ -2118,20 +2413,19 @@ impl Gallery {
             }
             None => column.skip_leading(16.0),
         }
-        column.rest()
+        (controls, column.rest())
     }
 
-    fn dialog(&mut self, ui: &mut Ui, window: Rect) {
+    fn dialog(&mut self, ui: &mut Ui, window: Area) {
         let Some(dialog) = self.dialog else {
             return;
         };
         let modal = Modal::new(540.0, 380.0).glass(self.glass);
         let questions = std::mem::take(&mut self.survey_questions);
         let survey = &mut self.survey;
-        let (closed, finished) = modal.show(ui, "dialog", window, |ui, rect| match dialog {
+        let (closed, finished) = modal.show(ui, "dialog", window, |ui, body| match dialog {
             Dialog::Modal => {
-                let mut column =
-                    Strip::column(rect.inset_by(Insets::new(24.0, 20.0, 24.0, 28.0)), 28.0);
+                let mut column = Line::column(body.inset(Insets::new(24.0, 20.0, 24.0, 28.0)), 28.0);
                 Label::heading(20.0).show(
                     ui,
                     column.leading(32.0).split_left(440.0, 0.0).0,
@@ -2140,9 +2434,9 @@ impl Gallery {
                 Label::new().size(16.0).show(ui, column.leading(68.0), "Are you sure you want to perform this action? This operation will affect the active configuration.");
                 let (title, body) = ("Warning", "This operation cannot be undone.");
                 let note = Notification::new(StatusVariant::Warning);
-                let height = note.height(ui, title, body, column.rest().width);
-                note.show(ui, Area::root(column.leading(height)), title, body);
-                let mut buttons = Strip::row(column.trailing(38.0), 12.0);
+                let mut buttons = Line::row(column.trailing(38.0), 12.0);
+                let height = note.height(ui, title, body, column.width());
+                note.show(ui, column.leading(height), title, body);
                 let confirm = buttons.trailing(118.0);
                 let cancel = buttons.trailing(110.0);
                 let cancelled = Button::new("Cancel")
@@ -2153,7 +2447,7 @@ impl Gallery {
                 cancelled || confirmed
             }
             Dialog::Survey => {
-                FormFlow::new(&questions).show(ui, "survey", rect, survey)
+                FormFlow::new(&questions).show(ui, "survey", body, survey)
                     == Some(FormFlowEvent::Submitted)
             }
         });
@@ -2190,11 +2484,4 @@ impl Gallery {
             feedback,
         }
     }
-}
-
-/// Where a graph card's zoom controls go: its top-right corner.
-fn controls(card: Rect) -> Rect {
-    card.inset_by(Insets::new(0.0, 14.0, 14.0, 0.0))
-        .split_top(30.0, 0.0)
-        .0
 }
