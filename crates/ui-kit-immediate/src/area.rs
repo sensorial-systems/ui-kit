@@ -124,8 +124,15 @@ impl Area {
     /// What of it can be seen: all of it, unless it's scrolled content
     /// shown through a smaller view.
     pub fn visible(&self) -> Rect {
-        self.view
-            .map_or(self.rect, |view| self.rect.intersect(view))
+        let Some(view) = self.view else { return self.rect };
+        let seen = self.rect.intersect(view);
+        if seen.width > 0.0 && seen.height > 0.0 {
+            seen
+        } else {
+            // Scrolled wholly out of its view: nothing of it is seen, and
+            // that nothing is in the view, not off where it is scrolled to.
+            Rect::new(seen.x.clamp(view.x, view.right()), seen.y.clamp(view.y, view.bottom()), 0.0, 0.0)
+        }
     }
 
     /// Draws `body` in it, held inside it: whatever `body` draws past the
@@ -980,6 +987,15 @@ mod tests {
         let first = commands[0].clip.unwrap();
         assert!(first.right() <= 80.0 + 0.01, "{first:?}");
         assert!(apart(first, right_room));
+    }
+
+    #[test]
+    fn content_scrolled_out_of_view_is_seen_as_nothing_inside_it() {
+        let view = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let gone = Area { rect: Rect::new(0.0, 300.0, 100.0, 40.0), view: Some(view), ..Area::root(view) };
+        let seen = gone.visible();
+        assert_eq!((seen.width, seen.height), (0.0, 0.0));
+        assert!(seen.x >= view.x && seen.x <= view.right() && seen.y >= view.y && seen.y <= view.bottom());
     }
 
     #[test]
