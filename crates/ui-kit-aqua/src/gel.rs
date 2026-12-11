@@ -11,10 +11,38 @@
 
 use ui_kit_core::{Color, Point, Rect, Style, TextAlign};
 use ui_kit_immediate::components::Label;
-use ui_kit_immediate::{Response, TextOverflow, Ui};
+use ui_kit_immediate::{Area, Insets, Response, TextOverflow, Ui};
 
 use crate::color::{mix, white, with_alpha, Gel, SHADOW};
-use crate::mesh::{arc_segments, circle, eased, ellipse, inset, rounded_rect, Mesh};
+use crate::mesh::{
+    arc_segments, circle, eased, ellipse, grown, inset, moved, rounded_rect, square, Mesh,
+};
+
+/// How far a gel `height` tall reaches past its shape, all round: its
+/// shadow below, its halo when it glows. A gel given an [`Area`] draws its
+/// shape this far inside it, so the light it throws stays in its room.
+pub fn gel_reach(height: f32) -> f32 {
+    4.0 + 0.2 * height.max(0.0)
+}
+
+/// How tall an area a gel `height` tall needs: the gel and its reach above
+/// and below. As wide as it is, plus `2.0 * gel_reach(height)`.
+pub fn gel_room(height: f32) -> f32 {
+    height.max(0.0) + 2.0 * gel_reach(height)
+}
+
+/// The gel's own shape in the room `rect`: its reach left round it.
+fn gel_shape(rect: Rect) -> Rect {
+    // The room is the height h and twice the reach: 1.4 h + 8.
+    let height = ((rect.height - 8.0) / 1.4).max(0.0);
+    rect.inset(gel_reach(height))
+}
+
+/// How far an orb of `radius` reaches past it: its shadow, and its glow
+/// when lit.
+pub fn orb_reach(radius: f32) -> f32 {
+    radius.max(0.0) * 1.05
+}
 
 /// How a gel shape is lit and how it stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,8 +74,15 @@ impl GelLook {
     }
 }
 
-/// Paint a gel shape over `rect`: shadow, halo, rim, body, glow and gloss.
-pub fn paint_gel(ui: &mut Ui, rect: Rect, look: &GelLook) {
+/// Paint a gel shape in `area`: its shadow and halo round the edge
+/// ([`gel_reach`]), and rim, body, glow and gloss inside that.
+pub fn paint_gel(ui: &mut Ui, area: Area, look: &GelLook) {
+    area.show(ui, |ui, rect| paint_shape(ui, gel_shape(rect), look));
+}
+
+/// A gel shape at `rect`, its shadow and halo round it, inside the area
+/// being drawn.
+fn paint_shape(ui: &mut Ui, rect: Rect, look: &GelLook) {
     if rect.width <= 1.0 || rect.height <= 1.0 {
         return;
     }
@@ -61,23 +96,19 @@ pub fn paint_gel(ui: &mut Ui, rect: Rect, look: &GelLook) {
         let drop = (1.0 + h * 0.06) * (1.0 - 0.6 * press);
         let blur = (3.0 + h * 0.14) * (1.0 - 0.4 * press);
         ui.shadow_box(
-            Rect::new(rect.x, rect.y + drop, rect.width, h),
+            moved(rect, 0.0, drop),
             r,
             blur,
             with_alpha(SHADOW, SHADOW[3] * look.shadow * (1.0 - 0.3 * press)),
         );
     }
     if look.glow > 0.0 {
+        // The halo fades out at the gel's reach.
         let spread = 2.0 + h * 0.05;
         ui.shadow_box(
-            Rect::new(
-                rect.x - spread,
-                rect.y - spread,
-                rect.width + 2.0 * spread,
-                h + 2.0 * spread,
-            ),
+            grown(rect, spread),
             r + spread,
-            6.0 + h * 0.25,
+            gel_reach(h) - spread,
             with_alpha(
                 mix(gel.light, [1.0; 4], 0.25),
                 0.75 * look.glow.clamp(0.0, 1.0),
@@ -154,12 +185,8 @@ pub fn gel_mesh(rect: Rect, radius: f32, gel: &Gel, press: f32) -> Mesh {
     // top and fading to a hard edge where the coat turns away.
     let ix = (r * 0.38).max(rim + 1.5).min(body_rect.width * 0.2);
     let gh = (h * 0.47 - rim).max(1.0);
-    let gloss_rect = Rect::new(
-        body_rect.x + ix,
-        body_rect.y + rim * 0.5 + 0.5,
-        body_rect.width - 2.0 * ix,
-        gh,
-    );
+    let top = rim * 0.5 + 0.5;
+    let gloss_rect = body_rect.inset_by(Insets::new(ix, top, ix, body_rect.height - top - gh));
     let gr = (body_r - ix * 0.55).clamp(0.0, gh * 0.5);
     let gloss = rounded_rect(gloss_rect, [gr, gr, gr * 0.7, gr * 0.7], arc_segments(gr));
     let strength = 1.0 - 0.45 * press;
@@ -199,7 +226,7 @@ fn gel_text(ui: &mut Ui, rect: Rect, text: &str, size: f32, gel: &Gel) {
     } else {
         white(0.55)
     };
-    let shadow = Rect::new(rect.x, rect.y + 1.0, rect.width, rect.height);
+    let shadow = moved(rect, 0.0, 1.0);
     let style = gel_text_style(ui, size, shadow_color);
     ui.with_style(style, |ui| ui.label(shadow, text));
     let style = gel_text_style(ui, size, gel.text);
@@ -209,7 +236,7 @@ fn gel_text(ui: &mut Ui, rect: Rect, text: &str, size: f32, gel: &Gel) {
 /// A glossy gel push button.
 ///
 /// ```ignore
-/// if GelButton::new("RACE").gel(Gel::LIME).selected(cursor == 0).show(ui, "race", rect).clicked { .. }
+/// if GelButton::new("RACE").gel(Gel::LIME).selected(cursor == 0).show(ui, "race", area).clicked { .. }
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct GelButton<'a> {
@@ -260,8 +287,14 @@ impl<'a> GelButton<'a> {
         self
     }
 
-    /// Draw it in `rect` and say what the pointer did to it.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect) -> Response {
+    /// Draw it in `area` -- the gel inside its reach ([`gel_reach`]) --
+    /// and say what the pointer did to it.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area) -> Response {
+        area.show(ui, |ui, rect| self.paint(ui, id, gel_shape(rect)))
+    }
+
+    /// The button at `rect`, inside the area being drawn.
+    fn paint(&self, ui: &mut Ui, id: &str, rect: Rect) -> Response {
         let response = if self.enabled {
             ui.interact(id, rect)
         } else {
@@ -284,19 +317,18 @@ impl<'a> GelButton<'a> {
             glow,
             ..GelLook::new(gel, 0.0)
         };
-        paint_gel(ui, rect, &look);
+        paint_shape(ui, rect, &look);
         let size = self
             .font_size
             .unwrap_or((rect.height * 0.4).clamp(11.0, 30.0));
-        let text_rect = Rect::new(rect.x, rect.y + press, rect.width, rect.height);
-        gel_text(ui, text_rect, self.label, size, &gel);
+        gel_text(ui, moved(rect, 0.0, press), self.label, size, &gel);
         response
     }
 }
 
 /// An Aqua-blue gel button: [`GelButton`] with its defaults.
-pub fn gel_button(ui: &mut Ui, id: &str, rect: Rect, label: &str) -> Response {
-    GelButton::new(label).show(ui, id, rect)
+pub fn gel_button(ui: &mut Ui, id: &str, area: Area, label: &str) -> Response {
+    GelButton::new(label).show(ui, id, area)
 }
 
 /// A gel capsule holding a short text: a tag, a position badge, a lap
@@ -335,19 +367,25 @@ impl<'a> Pill<'a> {
         self
     }
 
-    /// The width the pill wants for its text at `height`.
+    /// The width the pill wants for its text at `height`: the gel's own;
+    /// its area is [`gel_reach`] wider on each side.
     pub fn width(&self, ui: &Ui, height: f32) -> f32 {
         let size = self.font_size.unwrap_or((height * 0.5).clamp(10.0, 28.0));
         Label::new().size(size).weight(700).width(ui, self.text) + height
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
+    /// Draw it in `area`, the gel inside its reach ([`gel_reach`]).
+    pub fn show(&self, ui: &mut Ui, area: Area) {
+        area.show(ui, |ui, rect| self.paint(ui, gel_shape(rect)));
+    }
+
+    fn paint(&self, ui: &mut Ui, rect: Rect) {
         let look = GelLook {
             glow: self.glow,
             shadow: 0.8,
             ..GelLook::new(self.gel, rect.height)
         };
-        paint_gel(ui, rect, &look);
+        paint_shape(ui, rect, &look);
         let size = self
             .font_size
             .unwrap_or((rect.height * 0.5).clamp(10.0, 28.0));
@@ -356,8 +394,8 @@ impl<'a> Pill<'a> {
 }
 
 /// A gel pill with `text`.
-pub fn pill(ui: &mut Ui, rect: Rect, text: &str, gel: Gel) {
-    Pill::new(text).gel(gel).show(ui, rect);
+pub fn pill(ui: &mut Ui, area: Area, text: &str, gel: Gel) {
+    Pill::new(text).gel(gel).show(ui, area);
 }
 
 /// The clear, dark glass an unlit orb is made of: a socket waiting for its
@@ -371,7 +409,8 @@ const SOCKET: Gel = Gel {
 
 /// A glossy gel sphere around `center`: lit 1 glows in `gel`, lit 0 is an
 /// empty glass socket, and anything between fades from one to the other.
-/// Power pips, the dial's hub, status lights.
+/// Power pips, the dial's hub, status lights. A mark: drawn inside an
+/// area, [`orb_reach`] clear of its edges.
 pub fn orb(ui: &mut Ui, center: Point, radius: f32, gel: Gel, lit: f32) {
     let lit = lit.clamp(0.0, 1.0);
     let mixed = Gel {
@@ -380,14 +419,7 @@ pub fn orb(ui: &mut Ui, center: Point, radius: f32, gel: Gel, lit: f32) {
         light: mix(SOCKET.light, gel.light, lit),
         text: gel.text,
     };
-    let box_at = |grow: f32, dy: f32| {
-        Rect::new(
-            center.x - radius - grow,
-            center.y - radius - grow + dy,
-            2.0 * (radius + grow),
-            2.0 * (radius + grow),
-        )
-    };
+    let box_at = |grow: f32, dy: f32| moved(square(center, radius + grow), 0.0, dy);
     ui.shadow_box(box_at(0.0, radius * 0.18), radius, radius * 0.45, SHADOW);
     if lit > 0.0 {
         ui.shadow_box(

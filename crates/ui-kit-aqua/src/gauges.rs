@@ -8,12 +8,15 @@
 //! needle and hub, and the reflection of the sky over its top half.
 
 use ui_kit_core::{Color, Point, Rect, Style, TextAlign};
-use ui_kit_immediate::{TextOverflow, Ui};
+use ui_kit_immediate::{Area, Insets, TextOverflow, Ui};
 
 use crate::bubbles::glint_mesh;
 use crate::color::{mix, rgb, white, with_alpha, Gel, LAGOON, SHADOW};
-use crate::gel::{gel_mesh, orb, orb_mesh};
-use crate::mesh::{arc_segments, circle, eased, ellipse, inset, rounded_rect, Mesh, Stop};
+use crate::gel::{gel_mesh, orb, orb_mesh, orb_reach};
+use crate::mesh::{
+    arc_segments, centred_on, circle, eased, ellipse, inset, moved, rounded_rect, square, Mesh,
+    Stop,
+};
 
 /// A horizontal gel meter: boost, health, throttle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,6 +24,7 @@ pub struct Meter {
     gel: Gel,
     segments: usize,
     glint: bool,
+    thickness: Option<f32>,
 }
 
 impl Default for Meter {
@@ -29,6 +33,7 @@ impl Default for Meter {
             gel: Gel::LIME,
             segments: 0,
             glint: true,
+            thickness: None,
         }
     }
 }
@@ -55,8 +60,24 @@ impl Meter {
         self
     }
 
-    /// Draw it in `rect`, filled to `value`, 0 to 1.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, value: f32) {
+    /// How thick the track is, across the middle of the meter's area; the
+    /// rest is room for the glint to shine into. The whole area's height
+    /// by default.
+    pub fn thickness(mut self, thickness: f32) -> Self {
+        self.thickness = Some(thickness.max(0.0));
+        self
+    }
+
+    /// Draw it in `area`, filled to `value`, 0 to 1.
+    pub fn show(&self, ui: &mut Ui, area: Area, value: f32) {
+        area.show(ui, |ui, rect| {
+            let track = self.thickness.map_or(rect, |t| rect.center_vertically(t));
+            self.paint(ui, track, value);
+        });
+    }
+
+    /// The track at `rect`, inside the area being drawn.
+    fn paint(&self, ui: &mut Ui, rect: Rect, value: f32) {
         if rect.width <= 4.0 || rect.height <= 4.0 {
             return;
         }
@@ -95,7 +116,12 @@ impl Meter {
         let fill = inset(well, (rect.height * 0.06).clamp(0.5, 1.5));
         let length = fill.width * value;
         if length > 0.5 {
-            let body = Rect::new(fill.x, fill.y, length.max(fill.height), fill.height);
+            let body = fill.inset_by(Insets::new(
+                0.0,
+                0.0,
+                fill.width - length.max(fill.height),
+                0.0,
+            ));
             let gel = gel_mesh(body, fill.height * 0.5, &self.gel, 0.0);
             if length < fill.height {
                 let cut = [
@@ -125,12 +151,12 @@ impl Meter {
             groove(x + 0.25, 1.0, white(0.28), &mut mesh);
         }
         // The glass over it all, catching the sky along the top.
-        let cover = Rect::new(
-            well.x + well_r * 0.4,
-            well.y + 1.0,
-            well.width - well_r * 0.8,
-            well.height * 0.42,
-        );
+        let cover = well.inset_by(Insets::new(
+            well_r * 0.4,
+            1.0,
+            well_r * 0.4,
+            well.height * 0.58 - 1.0,
+        ));
         let cover_path = rounded_rect(
             cover,
             [cover.height * 0.5; 4],
@@ -161,8 +187,8 @@ impl Meter {
 }
 
 /// A gel meter in a glass well, filled to `value`, 0 to 1.
-pub fn meter(ui: &mut Ui, rect: Rect, value: f32, gel: Gel) {
-    Meter::new().gel(gel).show(ui, rect, value);
+pub fn meter(ui: &mut Ui, area: Area, value: f32, gel: Gel) {
+    Meter::new().gel(gel).show(ui, area, value);
 }
 
 /// A row of gel orbs, `lit` of them glowing: the power meter's pips.
@@ -193,10 +219,22 @@ impl Pips {
         self
     }
 
-    /// The orbs' centres and radius, centred in `rect`.
-    pub fn layout(&self, rect: Rect) -> (Vec<Point>, f32) {
+    /// The orbs' centres and radius, centred in `area`, their glow and
+    /// shadow ([`orb_reach`]) inside it.
+    pub fn layout(&self, area: &Area) -> (Vec<Point>, f32) {
+        self.place(area.rect())
+    }
+
+    /// How far beyond an orb `d` across its light reaches, as a share of
+    /// `d`: the orb is drawn a little smaller than its slot.
+    fn reach() -> f32 {
+        orb_reach(ORB * 0.5)
+    }
+
+    fn place(&self, rect: Rect) -> (Vec<Point>, f32) {
         let n = self.count.max(1) as f32;
-        let d = rect.height.min(rect.width / (n + self.gap * (n - 1.0)));
+        let reach = 2.0 * Self::reach();
+        let d = (rect.height / (1.0 + reach)).min(rect.width / (n + self.gap * (n - 1.0) + reach));
         let span = d * (n + self.gap * (n - 1.0));
         let x0 = rect.x + (rect.width - span) * 0.5 + d * 0.5;
         let cy = rect.y + rect.height * 0.5;
@@ -206,26 +244,31 @@ impl Pips {
         (centers, d * 0.5)
     }
 
-    /// Draw them in `rect`, `lit` glowing; a fraction lights the next orb
+    /// Draw them in `area`, `lit` glowing; a fraction lights the next orb
     /// part way, so filling can be animated.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, lit: f32) {
+    pub fn show(&self, ui: &mut Ui, area: Area, lit: f32) {
         let lit = if lit.is_finite() { lit } else { 0.0 };
-        let (centers, radius) = self.layout(rect);
-        for (i, center) in centers.into_iter().enumerate() {
-            orb(
-                ui,
-                center,
-                radius * 0.94,
-                self.gel,
-                (lit - i as f32).clamp(0.0, 1.0),
-            );
-        }
+        area.show(ui, |ui, rect| {
+            let (centers, radius) = self.place(rect);
+            for (i, center) in centers.into_iter().enumerate() {
+                orb(
+                    ui,
+                    center,
+                    radius * ORB,
+                    self.gel,
+                    (lit - i as f32).clamp(0.0, 1.0),
+                );
+            }
+        });
     }
 }
 
-/// `count` power pips in `rect`, `lit` of them glowing in `gel`.
-pub fn pips(ui: &mut Ui, rect: Rect, count: usize, lit: f32, gel: Gel) {
-    Pips::new(count).gel(gel).show(ui, rect, lit);
+/// How big an orb is in its slot.
+const ORB: f32 = 0.94;
+
+/// `count` power pips in `area`, `lit` of them glowing in `gel`.
+pub fn pips(ui: &mut Ui, area: Area, count: usize, lit: f32, gel: Gel) {
+    Pips::new(count).gel(gel).show(ui, area, lit);
 }
 
 /// A speedometer: chrome bezel, blue glass face, a sweep of colour, ticks
@@ -309,9 +352,18 @@ impl<'a> Dial<'a> {
         self.start + self.sweep * fraction.clamp(0.0, 1.0)
     }
 
-    /// Draw it in the largest circle `rect` holds, showing `value`.
-    pub fn show(&self, ui: &mut Ui, rect: Rect, value: f32) {
-        let big = rect.width.min(rect.height) * 0.5;
+    /// How far the dial's shadow reaches past it, as a share of its radius.
+    const SHADOW: f32 = 0.17;
+
+    /// Draw it in the largest circle `area` holds with its shadow,
+    /// showing `value`.
+    pub fn show(&self, ui: &mut Ui, area: Area, value: f32) {
+        area.show(ui, |ui, rect| self.paint(ui, rect, value));
+    }
+
+    /// The dial in `rect`, inside the area being drawn.
+    fn paint(&self, ui: &mut Ui, rect: Rect, value: f32) {
+        let big = rect.width.min(rect.height) * 0.5 / (1.0 + Self::SHADOW);
         if big < 8.0 {
             return;
         }
@@ -321,7 +373,7 @@ impl<'a> Dial<'a> {
         let polar = |a: f32, r: f32| Point::new(c.x + a.cos() * r, c.y + a.sin() * r);
         let fraction = (value / self.max).clamp(0.0, 1.0);
         ui.shadow_box(
-            Rect::new(c.x - big, c.y - big + big * 0.05, 2.0 * big, 2.0 * big),
+            moved(square(c, big), 0.0, big * 0.05),
             big,
             big * 0.12,
             with_alpha(SHADOW, 0.5),
@@ -452,29 +504,17 @@ impl<'a> Dial<'a> {
         for m in 0..=majors {
             let v = m as f32 * self.major;
             let p = polar(self.angle(v / self.max), big * 0.53);
-            let r = Rect::new(
-                p.x - number_size * 2.0,
-                p.y - number_size,
-                number_size * 4.0,
-                number_size * 2.0,
-            );
+            let r = centred_on(p, [number_size * 2.0, number_size]);
             text(ui, r, &format_number(v), number_size, 600, white(0.88));
         }
         let readout_size = big * 0.3;
-        let readout = Rect::new(
-            c.x - big * 0.6,
-            c.y + big * 0.2,
-            big * 1.2,
-            readout_size * 1.3,
+        let readout = centred_on(
+            Point::new(c.x, c.y + big * 0.2 + readout_size * 0.65),
+            [big * 0.6, readout_size * 0.65],
         );
         text(
             ui,
-            Rect::new(
-                readout.x + 1.0,
-                readout.y + 2.0,
-                readout.width,
-                readout.height,
-            ),
+            moved(readout, 1.0, 2.0),
             &format!("{:.0}", value.max(0.0)),
             readout_size,
             800,
@@ -490,11 +530,9 @@ impl<'a> Dial<'a> {
         );
         if !self.unit.is_empty() {
             let unit_size = (big * 0.085).max(8.0);
-            let r = Rect::new(
-                c.x - big * 0.5,
-                readout.bottom() - unit_size * 0.1,
-                big,
-                unit_size * 1.6,
+            let r = centred_on(
+                Point::new(c.x, readout.bottom() + unit_size * 0.7),
+                [big * 0.5, unit_size * 0.8],
             );
             text(
                 ui,
@@ -564,8 +602,8 @@ impl<'a> Dial<'a> {
 }
 
 /// A speedometer showing `value` on a scale to `max`, `unit` under it.
-pub fn dial(ui: &mut Ui, rect: Rect, value: f32, max: f32, unit: &str) {
-    Dial::new(max).unit(unit).show(ui, rect, value);
+pub fn dial(ui: &mut Ui, area: Area, value: f32, max: f32, unit: &str) {
+    Dial::new(max).unit(unit).show(ui, area, value);
 }
 
 /// The roundest step of 1, 2, 2.5 or 5 times a power of ten near `raw`.
@@ -623,8 +661,11 @@ mod tests {
 
     #[test]
     fn pips_fit_their_rect() {
-        let (centers, radius) = Pips::new(5).layout(Rect::new(0.0, 0.0, 200.0, 30.0));
+        let (centers, radius) = Pips::new(5).place(Rect::new(0.0, 0.0, 200.0, 30.0));
         assert_eq!(centers.len(), 5);
-        assert!(centers[0].x - radius >= -1e-3 && centers[4].x + radius <= 200.001);
+        // Their glow too.
+        let reach = orb_reach(radius * ORB);
+        assert!(centers[0].x - reach >= -1e-3 && centers[4].x + reach <= 200.001);
+        assert!(centers[0].y - reach >= -1e-3 && centers[0].y + reach <= 30.001);
     }
 }

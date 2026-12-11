@@ -6,15 +6,20 @@
 //! function of time, so it animates without state.
 
 use ui_kit_core::{Point, Rect};
-use ui_kit_immediate::Ui;
+use ui_kit_immediate::{Area, Ui};
 
 use crate::bubbles::{bokeh, glint_mesh};
 use crate::color::{rgb, white, DEEP_SEA, HORIZON, LAGOON, SKY, SKY_DEEP};
 use crate::mesh::{eased, Mesh, Vertex};
 
 /// The sky and lagoon gradient, sun, light ribbons, bokeh and glints over
-/// `rect` at `time` seconds.
-pub fn aero_backdrop(ui: &mut Ui, rect: Rect, time: f32) {
+/// `area` at `time` seconds. It borrows the area: it's the wallpaper under
+/// what's cut from it after.
+pub fn aero_backdrop(ui: &mut Ui, area: &Area, time: f32) {
+    area.canvas(ui, |ui, rect| paint(ui, rect, time));
+}
+
+fn paint(ui: &mut Ui, rect: Rect, time: f32) {
     let (w, h) = (rect.width, rect.height);
     if w <= 0.0 || h <= 0.0 {
         return;
@@ -99,8 +104,8 @@ pub fn aero_backdrop(ui: &mut Ui, rect: Rect, time: f32) {
         );
     }
     // The ribbons run a little past both sides so their thinned ends are
-    // never seen; the clip keeps that overhang inside `rect`.
-    ui.with_clip(rect, |ui| mesh.draw(ui));
+    // never seen; the area's clip keeps that overhang inside it.
+    mesh.draw(ui);
 }
 
 /// A ribbon of light along a slow wave across `rect`: bright along its top

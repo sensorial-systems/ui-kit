@@ -3,7 +3,7 @@
 //! important.
 
 use ui_kit_core::{Color, Material, Rect, Style};
-use ui_kit_immediate::{FontFamily, TextAlign, TextOverflow, Ui};
+use ui_kit_immediate::{Area, FontFamily, Side, TextAlign, TextOverflow, Ui};
 
 use crate::color::{faded, white, WHITE};
 
@@ -165,8 +165,13 @@ pub mod scale {
     pub const SMALL: Type = Type::new(13.0, 400).color(white(0.42));
 }
 
-/// One line of `text` in `rect`, centred on it vertically.
-pub fn text(ui: &mut Ui, rect: Rect, text: &str, kind: Type) {
+/// One line of `text` in `area`, centred on it vertically.
+pub fn text(ui: &mut Ui, area: Area, text: &str, kind: Type) {
+    area.show(ui, |ui, rect| set(ui, rect, text, kind));
+}
+
+/// One line at `rect`, inside the area being drawn.
+pub(crate) fn set(ui: &mut Ui, rect: Rect, text: &str, kind: Type) {
     if kind.color[3] <= 0.002 || text.is_empty() {
         return;
     }
@@ -203,17 +208,16 @@ pub fn wrap(ui: &Ui, text: &str, kind: Type, width: f32) -> Vec<String> {
     lines
 }
 
-/// Lines of `kind`, one under the other from `at`, the way [`wrap`] broke
-/// them; returns where they end.
-pub fn paragraph(ui: &mut Ui, at: Rect, lines: &[String], kind: Type) -> f32 {
+/// Lines of `kind`, the way [`wrap`] broke them, cut one under the other
+/// off the top of `area`; what's left of it is under them. Returns whether
+/// they all had room: those that hadn't are left out.
+pub fn paragraph(ui: &mut Ui, area: &mut Area, lines: &[String], kind: Type) -> bool {
     let lh = kind.line_height();
-    for (i, line) in lines.iter().enumerate() {
-        text(
-            ui,
-            Rect::new(at.x, at.y + i as f32 * lh, at.width, lh),
-            line,
-            kind,
-        );
+    for line in lines {
+        let Some(room) = area.take(Side::Top, lh, 0.0) else {
+            return false;
+        };
+        text(ui, room, line, kind);
     }
-    at.y + lines.len() as f32 * lh
+    true
 }

@@ -295,15 +295,19 @@ impl WinitWindow {
             return content(input, bounds.width, bounds.height);
         }
         let mut ui = ui_kit_immediate::Ui::default();
-        ui.begin(ui_kit_immediate::Input {
-            pointer: self.pointer,
-            ..Default::default()
-        });
+        let mut page = ui_kit_immediate::Area::begin(
+            &mut ui,
+            ui_kit_immediate::Input {
+                viewport: Some(bounds),
+                pointer: self.pointer,
+                ..Default::default()
+            },
+        );
         // The outline goes on after the content, which would cover it where
         // it reaches the window's edge.
         let mut body = style.clone();
         body.frame.stroke_width = 0.0;
-        crate::window_chrome(&mut ui, &self.chrome, bounds, &body);
+        crate::window_chrome(&mut ui, &self.chrome, &mut page, &body);
         ui.end();
         if let Some(WindowRegion::Control(control)) = self.pressed {
             let pressed = self.chrome.control_rect(bounds, control);
@@ -365,8 +369,14 @@ impl WinitWindow {
         ui.commands.extend(commands);
         ui.commands.extend(buttons);
         let mut outline = ui_kit_immediate::Ui::default();
-        outline.begin(ui_kit_immediate::Input::default());
-        crate::window_outline(&mut outline, &self.chrome, bounds, style);
+        let page = ui_kit_immediate::Area::begin(
+            &mut outline,
+            ui_kit_immediate::Input {
+                viewport: Some(bounds),
+                ..Default::default()
+            },
+        );
+        crate::window_outline(&mut outline, &self.chrome, &page, style);
         outline.end();
         ui.commands.extend(outline.commands);
         ui.commands

@@ -7,7 +7,7 @@
 //! drawn before it, so glass bends whatever is under it.
 
 use ui_kit_core::{Material, Rect};
-use ui_kit_immediate::{Response, Ui};
+use ui_kit_immediate::{Area, Response, Ui};
 
 /// The material a glass surface is painted in; its parameters are a
 /// [`GlassLook`].
@@ -287,8 +287,14 @@ impl GlassLook {
         }
     }
 
-    /// Paint a pane of this glass over `rect`, with corners of `radius`.
-    pub fn paint(&self, ui: &mut Ui, rect: Rect, radius: f32) {
+    /// Paint a pane of this glass over `area`, with corners of `radius`. It
+    /// borrows the area: what's on the glass is cut from it after.
+    pub fn paint(&self, ui: &mut Ui, area: &Area, radius: f32) {
+        area.canvas(ui, |ui, rect| self.paint_at(ui, rect, radius));
+    }
+
+    /// A pane at `rect`, inside the area being drawn.
+    pub(crate) fn paint_at(&self, ui: &mut Ui, rect: Rect, radius: f32) {
         if self.opacity <= 0.001 || rect.width <= 0.0 || rect.height <= 0.0 {
             return;
         }

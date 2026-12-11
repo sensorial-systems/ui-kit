@@ -29,9 +29,9 @@
 //! // Each frame:
 //! atmosphere.borrow_mut().advance(dt, [width, height], scale, input.pointer);
 //! ui.theme = ui_kit_sensorial::theme();
-//! ui.begin(input);
-//! ui_kit_sensorial::paint_backdrop(&mut ui, screen);
-//! // ... any components ...
+//! let page = Area::begin(&mut ui, input);
+//! ui_kit_sensorial::paint_backdrop(&mut ui, &page);
+//! // ... any components, cut from the page ...
 //! let commands = ui_kit_sensorial::lower(ui.end().to_vec(), &ui.theme.palette);
 //! ```
 

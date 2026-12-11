@@ -6,7 +6,9 @@
 //! painting and the frame-to-frame press bookkeeping an immediate host needs.
 use crate::{WindowAction, WindowChrome, WindowControl, WindowRegion};
 use ui_kit_core::{Material, Point, Rect, Style, TextAlign, Theme};
-use ui_kit_immediate::{Layer, Ui};
+use ui_kit_immediate::{
+    Area, Axis, HorizontalAlignment, Insets, Layer, Side, Ui, VerticalAlignment,
+};
 
 /// The layer the window's buttons are painted on when the application draws
 /// the bar: over whatever it drew there, under the window's outline.
@@ -132,7 +134,9 @@ pub struct WindowResponse {
     pub client: Rect,
 }
 
-/// Paint the frame and report what the pointer did with it.
+/// Paint the frame on `page`, the window's, and report what the pointer did
+/// with it. The title bar is cut off the top of `page`, which is left the
+/// client: what the application draws on.
 ///
 /// Call this first in a frame, before the application content: it paints the
 /// body the content sits on, and it claims the button IDs before anything under
@@ -140,11 +144,15 @@ pub struct WindowResponse {
 pub fn window_chrome(
     ui: &mut Ui,
     chrome: &WindowChrome,
-    bounds: Rect,
+    page: &mut Area,
     style: &WindowStyle,
 ) -> WindowResponse {
-    window_chrome_with(ui, chrome, bounds, style, |ui, area| {
-        ui.label(area, &chrome.title)
+    let custom = chrome.custom_bar;
+    window_chrome_with(ui, chrome, page, style, |ui, title| {
+        // The application's own bar has no title of the window's.
+        if !custom {
+            title.show(ui, |ui, rect| ui.label(rect, &chrome.title));
+        }
     })
 }
 
@@ -152,22 +160,25 @@ pub fn window_chrome(
 ///
 /// `content` is given the part of the bar the window's buttons leave, and may
 /// put anything there: a title of its own, breadcrumbs, tabs, a search field.
-/// It starts out with the title's style and is clipped to the bar.
+/// It starts out with the title's style.
 ///
 /// Controls on the bar -- drawn here, or later in the frame -- keep their
 /// presses: a press on one never also starts a window move. Only the bar's
 /// empty space drags the window.
 ///
-/// With a [custom bar](WindowChrome::custom_bar) no bar is painted: the
-/// application paints its own under the buttons, which go on a layer of their
-/// own over everything it draws.
+/// With a [custom bar](WindowChrome::custom_bar) no bar is painted: `content`
+/// paints the application's own beside the buttons, which go on a layer of
+/// their own, over whatever a host draws there later.
 pub fn window_chrome_with(
     ui: &mut Ui,
     chrome: &WindowChrome,
-    bounds: Rect,
+    page: &mut Area,
     style: &WindowStyle,
-    content: impl FnOnce(&mut Ui, Rect),
+    content: impl FnOnce(&mut Ui, Area),
 ) -> WindowResponse {
+    let bounds = page.rect();
+    // The outline is on the top layer, over all of it.
+    window_outline(ui, chrome, page, style);
     let radius = chrome.effective_radius();
     let previous_style = std::mem::replace(
         &mut ui.style,
@@ -177,30 +188,23 @@ pub fn window_chrome_with(
             ..style.frame.clone()
         },
     );
-    let previous_clip = ui.clip.replace(bounds);
-    ui.panel(bounds);
-    let bar = chrome.title_bar(bounds);
-    let area = chrome.drag_area(bounds);
+    page.canvas(ui, |ui, rect| ui.panel(rect));
+    let mut bar = page.take_at_most(Side::Top, chrome.title_bar(bounds).height, 0.0);
     if !chrome.custom_bar {
         ui.style = Style {
             radius,
             ..style.bar.clone()
         };
-        ui.panel(bar);
-        // Square off the bottom two corners of the bar: it is the top of the
-        // body, not a rounded rectangle floating on it.
-        if let Some(command) = ui.commands.last_mut() {
-            command.rect.height += radius;
-            command.clip = Some(bar);
-        }
-        ui.style = Style {
-            radius: 0.0,
-            ..style.title.clone()
-        };
-        ui.clip = Some(area);
-        content(ui, area);
-        ui.clip = Some(bounds);
+        // The bar runs on under its edge, cut there: it is the top of the
+        // body, its bottom corners square, not a rounded rectangle on it.
+        bar.canvas(ui, |ui, rect| {
+            ui.panel(rect.inset_by(Insets::new(0.0, 0.0, 0.0, -radius)))
+        });
     }
+    let controls = bar.take_at_most(Side::Right, chrome.controls_width(), 0.0);
+    let control_height = chrome
+        .control_rect(bounds, chrome.controls.first().copied().unwrap_or(WindowControl::Close))
+        .map_or(0.0, |r| r.height);
 
     let region = ui.input().pointer.map(|p| {
         let point = Point::new(p.x, p.y);
@@ -219,10 +223,8 @@ pub fn window_chrome_with(
     // but shrink out of its way.
     let on_edge = matches!(region, Some(WindowRegion::Resize(_)));
     let mut action = None;
-    for control in &chrome.controls {
-        let Some(rect) = chrome.control_rect(bounds, *control) else {
-            continue;
-        };
+    let rooms = controls.even(Axis::Horizontal, chrome.controls.len(), 0.0);
+    for (control, room) in chrome.controls.iter().zip(rooms) {
         ui.style = if *control == WindowControl::Close {
             style.close.clone()
         } else {
@@ -235,34 +237,39 @@ pub fn window_chrome_with(
             ui.style.fill = ui.style.accent;
             ui.style.fill[3] = 0.0;
         }
-        let response = ui.interact(
-            control.id(),
-            if on_edge {
-                Rect {
-                    width: 0.0,
-                    height: 0.0,
-                    ..rect
-                }
+        let clicked = room.middle_band(control_height).show(ui, |ui, rect| {
+            let hit = if on_edge {
+                rect.align(0.0, 0.0, HorizontalAlignment::Left, VerticalAlignment::Top)
             } else {
                 rect
-            },
-        );
-        let painted = ui.commands.len();
-        ui.paint("button", "", rect, 0.0, response, ui.focused(control.id()));
-        let color = ui.style.foreground;
-        paint_control(ui, *control, chrome, rect, color);
-        if chrome.custom_bar {
-            for command in &mut ui.commands[painted..] {
-                command.layer = BUTTONS;
+            };
+            let response = ui.interact(control.id(), hit);
+            let painted = ui.commands.len();
+            ui.paint("button", "", rect, 0.0, response, ui.focused(control.id()));
+            let color = ui.style.foreground;
+            paint_control(ui, *control, chrome, rect, color);
+            if chrome.custom_bar {
+                for command in &mut ui.commands[painted..] {
+                    command.layer = BUTTONS;
+                }
             }
-        }
-        if response.clicked {
+            response.clicked
+        });
+        if clicked {
             action = Some(WindowAction::from(*control));
         }
     }
+    // What's left of the bar: the title, or what the application puts there.
+    ui.style = if chrome.custom_bar {
+        previous_style.clone()
+    } else {
+        Style {
+            radius: 0.0,
+            ..style.title.clone()
+        }
+    };
+    content(ui, bar);
     ui.style = previous_style;
-    ui.clip = previous_clip;
-    window_outline(ui, chrome, bounds, style);
 
     // A press that lands on a button belongs to the button, and a press that is
     // already dragging something else is not the frame's to take.
@@ -279,12 +286,12 @@ pub fn window_chrome_with(
     }
 }
 
-/// The window's outline, over everything drawn in it so far and above every
-/// layer, so a host can paint it after its content and keep the edge whole
-/// where the content reaches it. [`window_chrome`] paints it as well; a host
-/// that paints it again after its content gives the frame a style without a
-/// stroke.
-pub fn window_outline(ui: &mut Ui, chrome: &WindowChrome, bounds: Rect, style: &WindowStyle) {
+/// The window's outline round `page`, the window's, over everything drawn in
+/// it and above every layer, so a host can paint it after its content and
+/// keep the edge whole where the content reaches it. [`window_chrome`]
+/// paints it as well; a host that paints it again after its content gives
+/// the frame a style without a stroke.
+pub fn window_outline(ui: &mut Ui, chrome: &WindowChrome, page: &Area, style: &WindowStyle) {
     if style.frame.stroke_width <= 0.0 || style.frame.stroke[3] <= 0.0 {
         return;
     }
@@ -298,13 +305,10 @@ pub fn window_outline(ui: &mut Ui, chrome: &WindowChrome, bounds: Rect, style: &
             ..style.frame.clone()
         },
     );
-    let previous_clip = ui.clip.replace(bounds);
-    ui.panel(bounds);
-    if let Some(command) = ui.commands.last_mut() {
-        command.layer = Layer(i32::MAX);
-    }
+    page.canvas(ui, |ui, rect| {
+        ui.with_layer(Layer(i32::MAX), |ui| ui.panel(rect))
+    });
     ui.style = previous_style;
-    ui.clip = previous_clip;
 }
 
 /// Whether `point` is on a control on the title bar other than the window's
@@ -333,13 +337,21 @@ mod tests {
             height: 600.0,
         }
     }
+    /// The window's page, the frame begun with the pointer at `point`.
+    fn page(ui: &mut Ui, point: Point, down: bool) -> Area {
+        Area::begin(
+            ui,
+            Input {
+                viewport: Some(bounds()),
+                pointer: Some(point),
+                down,
+                ..Default::default()
+            },
+        )
+    }
     fn press(ui: &mut Ui, chrome: &WindowChrome, point: Point, down: bool) -> WindowResponse {
-        ui.begin(Input {
-            pointer: Some(point),
-            down,
-            ..Default::default()
-        });
-        let response = window_chrome(ui, chrome, bounds(), &WindowStyle::default());
+        let mut page = page(ui, point, down);
+        let response = window_chrome(ui, chrome, &mut page, &WindowStyle::default());
         ui.end();
         response
     }
@@ -411,21 +423,17 @@ mod tests {
             height: 22.0,
         };
         let frame = |ui: &mut Ui, point: Point, down: bool| {
-            ui.begin(Input {
-                pointer: Some(point),
-                down,
-                ..Default::default()
-            });
+            let mut page = page(ui, point, down);
             let mut given = None;
             let mut clicked = false;
             let response = window_chrome_with(
                 ui,
                 &chrome,
-                bounds(),
+                &mut page,
                 &WindowStyle::default(),
                 |ui, area| {
-                    given = Some(area);
-                    clicked = ui.button("crumb", crumb, "Home").clicked;
+                    given = Some(area.rect());
+                    area.show(ui, |ui, _| clicked = ui.button("crumb", crumb, "Home").clicked);
                 },
             );
             ui.end();

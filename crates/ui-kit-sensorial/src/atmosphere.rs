@@ -14,8 +14,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use ui_kit_core::{Point, Rect};
-use ui_kit_immediate::{Response, Ui};
+use ui_kit_core::Point;
+use ui_kit_immediate::{Area, Response, Ui};
 
 use crate::motion::approach;
 
@@ -114,10 +114,13 @@ pub fn shared(atmosphere: Atmosphere) -> SharedAtmosphere {
     Rc::new(RefCell::new(atmosphere))
 }
 
-/// Paint the world over `rect`, the whole screen. Paint it first: it
-/// covers everything drawn before it.
-pub fn paint_backdrop(ui: &mut Ui, rect: Rect) {
-    ui.paint(BACKDROP, "", rect, 0.0, Response::default(), false);
+/// Paint the world over `area`, the whole page. Paint it first: it covers
+/// everything drawn before it. It borrows the page, for everything over
+/// the world to be cut from after.
+pub fn paint_backdrop(ui: &mut Ui, area: &Area) {
+    area.canvas(ui, |ui, rect| {
+        ui.paint(BACKDROP, "", rect, 0.0, Response::default(), false)
+    });
 }
 
 #[cfg(test)]

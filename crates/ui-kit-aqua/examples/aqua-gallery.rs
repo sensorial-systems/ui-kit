@@ -17,76 +17,131 @@ use ui_kit_aqua::{
 use ui_kit_core::{Point, Rect};
 use ui_kit_immediate::components::Label;
 use ui_kit_immediate::composition::UiRenderer;
-use ui_kit_immediate::{Input, Ui};
+use ui_kit_immediate::{
+    Area, Axis, HorizontalAlignment as H, Input, Insets, Side, Size, Ui, VerticalAlignment as V,
+};
 use ui_kit_wgpu::{GpuContext, TextureTarget, VectorRenderer, WgpuFrame, WgpuRenderer};
 
-/// Draw the gallery into `ui`, `width` by `height`, at `time` seconds.
-fn gallery(ui: &mut Ui, width: f32, height: f32, time: f32) {
-    let screen = Rect::new(0.0, 0.0, width, height);
-    aqua::aero_backdrop(ui, screen, time);
+/// A gel `width` by `height` needs this much room, its shadow and halo
+/// round it.
+fn gel_room(width: f32, height: f32) -> (f32, f32) {
+    (
+        width + 2.0 * aqua::gel_reach(height),
+        aqua::gel_room(height),
+    )
+}
+
+/// Draw the gallery on `page` at `time` seconds. What has no room is left
+/// out.
+fn gallery(ui: &mut Ui, mut page: Area, time: f32) -> Option<()> {
+    aqua::aero_backdrop(ui, &page, time);
     Bubbles::new(26)
         .seed(7)
         .sizes(5.0, 34.0)
-        .show(ui, screen, time);
+        .show(ui, &page, time);
 
-    // The logo.
+    // The logo, and the glints on it.
+    page.skip(Side::Top, 18.0);
+    let title = page.take(Side::Top, 148.0, 0.0)?;
+    title.canvas(ui, |ui, rect| {
+        let middle = rect.x + rect.width * 0.5;
+        aqua::glint(ui, Point::new(middle + 318.0, rect.y + 46.0), 70.0, 1.0);
+        aqua::glint(ui, Point::new(middle - 290.0, rect.y + 110.0), 44.0, 0.8);
+    });
     GlossyText::new("AQUA RUSH", 104.0)
         .italic(true)
         .letter_spacing(0.02)
-        .show(ui, Rect::new(0.0, 22.0, width, 150.0));
+        .show(ui, title);
+    let middle = page.rect().x + page.width() * 0.5;
+
+    // The speedometer, the bubbles under it and the GO button, on the right.
+    let mut right = page.take(Side::Right, 542.0, 0.0)?;
+    right.canvas(ui, |ui, rect| {
+        let at = |x: f32, y: f32| Point::new(rect.x + x, rect.y + y);
+        aqua::bubble(ui, at(122.0, 624.0), 70.0, [0.8, 0.96, 1.0, 1.0]);
+        aqua::bubble(ui, at(232.0, 554.0), 34.0, [0.8, 0.96, 1.0, 1.0]);
+        aqua::bubble(ui, at(302.0, 654.0), 48.0, [0.85, 1.0, 0.9, 1.0]);
+        aqua::glint(ui, at(97.0, 576.0), 54.0, 1.0);
+    });
+    right.skip(Side::Top, 18.0);
+    let dial = right.take(Side::Top, 542.0, 0.0)?;
+    Dial::new(120.0)
+        .unit("KM/H")
+        .ticks(20.0, 4)
+        .redline(100.0)
+        .show(ui, dial, 87.0);
+    right.skip(Side::Bottom, 24.8);
+    right.skip(Side::Right, 40.8);
+    let (go_width, go_height) = gel_room(360.0, 76.0);
+    let go = right.place(go_width, go_height, H::Right, V::Bottom)?;
+    GelButton::new("GO!")
+        .gel(Gel::LIME)
+        .font_size(30.0)
+        .show(ui, "go", go);
+
+    // The tag under the logo, in the middle of the page.
     let tag = Pill::new("CORAL LAGOON  ·  3 LAPS")
         .gel(Gel::TURQUOISE)
         .font_size(17.0);
-    let tag_width = tag.width(ui, 34.0).max(260.0);
-    tag.show(
-        ui,
-        Rect::new((width - tag_width) * 0.5, 166.0, tag_width, 34.0),
-    );
-    aqua::glint(ui, Point::new(width * 0.5 + 318.0, 64.0), 70.0, 1.0);
-    aqua::glint(ui, Point::new(width * 0.5 - 290.0, 128.0), 44.0, 0.8);
+    let (tag_width, tag_height) = gel_room(tag.width(ui, 34.0).max(260.0), 34.0);
+    let mut tag_row = page.take(Side::Top, tag_height, 6.0)?;
+    tag_row.skip(Side::Left, middle - tag_width * 0.5 - tag_row.rect().x);
+    tag.show(ui, tag_row.take(Side::Left, tag_width, 0.0)?);
 
-    // The menu: gel buttons on a pale glass pane.
-    let menu = Rect::new(60.0, 240.0, 380.0, 470.0);
-    GlassPanel::new().radius(22.0).show(ui, menu);
+    // On the left: the menu and the HUD over the stock widgets.
+    page.skip(Side::Left, 42.0);
+    let mut top = page.take(Side::Top, 506.0, 0.0)?;
+    let menu = top.take(Side::Left, 416.0, 4.0)?;
+    let hud = top.take(Side::Top, 336.0, 0.0)?;
+    menu_pane(ui, menu)?;
+    hud_pane(ui, hud)?;
+    swatches(ui, top)?;
+    let stock = page.take(Side::Top, 236.0, 0.0)?;
+    stock_pane(ui, stock)
+}
+
+/// The menu: gel buttons on a pale glass pane, and the states a gel has.
+fn menu_pane(ui: &mut Ui, area: Area) -> Option<()> {
+    let mut menu = GlassPanel::new().radius(22.0).show(ui, area);
+    menu.skip(Side::Top, 14.0);
     GlossyText::new("MAIN MENU", 26.0)
         .gel(Gel::AQUA)
         .glow(None)
         .outline(Some((aqua::NAVY, 1.5)))
-        .show(ui, Rect::new(menu.x, menu.y + 14.0, menu.width, 40.0));
+        .show(ui, menu.take(Side::Top, 40.0, 11.8)?);
     let items = [
         ("CHAMPIONSHIP", Gel::LIME, true),
         ("TIME TRIAL", Gel::AQUA, false),
         ("FREE RIDE", Gel::TURQUOISE, false),
         ("OPTIONS", Gel::PEARL, false),
     ];
-    for (i, (label, gel, selected)) in items.into_iter().enumerate() {
-        let rect = Rect::new(
-            menu.x + 40.0,
-            menu.y + 76.0 + i as f32 * 74.0,
-            menu.width - 80.0,
-            52.0,
+    let (width, height) = gel_room(300.0, 46.0);
+    for (label, gel, selected) in items {
+        let row = menu.take(Side::Top, height, 1.6)?;
+        GelButton::new(label).gel(gel).selected(selected).show(
+            ui,
+            label,
+            row.place(width, height, H::Center, V::Top)?,
         );
-        GelButton::new(label)
-            .gel(gel)
-            .selected(selected)
-            .show(ui, label, rect);
     }
     // States: normal, hover, pressed, disabled.
-    let states = [
-        ("", 0.0, 0.0, true),
-        ("", 1.0, 0.0, true),
-        ("", 0.0, 1.0, true),
-        ("", 0.0, 0.0, false),
+    menu.skip(Side::Top, 10.2);
+    let (width, height) = gel_room(60.0, 30.0);
+    let states = menu.take(Side::Top, height + 18.0, 0.0)?.place(
+        4.0 * width,
+        height + 18.0,
+        H::Center,
+        V::Top,
+    )?;
+    let looks = [
+        ("normal", 0.0, 0.0, true),
+        ("hover", 1.0, 0.0, true),
+        ("pressed", 0.0, 1.0, true),
+        ("disabled", 0.0, 0.0, false),
     ];
-    let names = ["normal", "hover", "pressed", "disabled"];
-    for (i, (_, hover, press, enabled)) in states.into_iter().enumerate() {
-        let w = (menu.width - 80.0 - 3.0 * 10.0) / 4.0;
-        let rect = Rect::new(
-            menu.x + 40.0 + i as f32 * (w + 10.0),
-            menu.y + 382.0,
-            w,
-            30.0,
-        );
+    for (mut state, (name, hover, press, enabled)) in
+        states.even(Axis::Horizontal, 4, 0.0).into_iter().zip(looks)
+    {
         let gel = if enabled {
             Gel::ORANGE
         } else {
@@ -94,7 +149,7 @@ fn gallery(ui: &mut Ui, width: f32, height: f32, time: f32) {
         };
         aqua::paint_gel(
             ui,
-            rect,
+            state.take(Side::Top, height, 0.0)?,
             &GelLook {
                 hover,
                 press,
@@ -106,90 +161,83 @@ fn gallery(ui: &mut Ui, width: f32, height: f32, time: f32) {
             .weight(600)
             .color(aqua::SLATE)
             .centered()
-            .show(
-                ui,
-                Rect::new(rect.x, rect.bottom() + 4.0, rect.width, 18.0),
-                names[i],
-            );
+            .show(ui, state, name);
     }
+    Some(())
+}
 
-    // The race HUD on dark glass.
-    let hud = Rect::new(480.0, 240.0, 560.0, 300.0);
-    GlassPanel::dark().radius(20.0).show(ui, hud);
+/// The race HUD on dark glass.
+fn hud_pane(ui: &mut Ui, area: Area) -> Option<()> {
+    let mut hud = GlassPanel::dark().radius(20.0).show(ui, area);
+    hud.skip(Side::Top, 8.0);
+    let mut badges = hud.take(Side::Top, aqua::gel_room(44.0), 0.0)?;
+    badges.skip(Side::Left, 24.0 - aqua::gel_reach(44.0));
+    let (first_width, first_height) = gel_room(88.0, 44.0);
+    let first = badges.take(Side::Left, first_width, 0.0)?;
     Pill::new("1st")
         .gel(Gel::SUNSHINE)
         .font_size(26.0)
         .glow(0.6)
-        .show(ui, Rect::new(hud.x + 24.0, hud.y + 22.0, 92.0, 46.0));
-    Pill::new("LAP 2/3")
-        .gel(Gel::AQUA)
-        .show(ui, Rect::new(hud.x + 132.0, hud.y + 28.0, 120.0, 34.0));
-    Pill::new("1:42.18")
-        .gel(Gel::GRAPHITE)
-        .show(ui, Rect::new(hud.x + 266.0, hud.y + 28.0, 130.0, 34.0));
-    GlossyText::new("MISS!", 54.0)
+        .show(
+            ui,
+            first.place(first_width, first_height, H::Left, V::Center)?,
+        );
+    for (text, gel, width) in [
+        ("LAP 2/3", Gel::AQUA, 116.0),
+        ("1:42.18", Gel::GRAPHITE, 124.0),
+    ] {
+        let (width, height) = gel_room(width, 32.0);
+        let pill = badges.take(Side::Left, width, 0.0)?;
+        Pill::new(text)
+            .gel(gel)
+            .show(ui, pill.place(width, height, H::Left, V::Center)?);
+    }
+    GlossyText::new("MISS!", 50.0)
         .gel(Gel::CHERRY)
         .italic(true)
-        .glow(Some(([1.0, 0.5, 0.4, 0.6], 10.0)))
+        .glow(Some(([1.0, 0.5, 0.4, 0.6], 9.0)))
         .outline(Some(([0.35, 0.0, 0.03, 1.0], 2.5)))
-        .show(ui, Rect::new(hud.x + 380.0, hud.y + 10.0, 180.0, 76.0));
-    let caption = |ui: &mut Ui, rect: Rect, text: &str| {
+        .show(ui, badges);
+
+    let mut hud = hud.inset(Insets::new(24.0, 0.0, 26.0, 8.0));
+    let caption = |ui: &mut Ui, area: Area, text: &str| {
         Label::new()
             .size(13.0)
             .weight(700)
             .color([0.75, 0.93, 1.0, 1.0])
-            .show(ui, rect, text);
+            .show(ui, area.inset(Insets::new(4.0, 0.0, 0.0, 0.0)), text);
     };
-    caption(
-        ui,
-        Rect::new(hud.x + 28.0, hud.y + 92.0, 200.0, 20.0),
-        "POWER",
-    );
+    let mut pips = hud.take(Side::Top, 20.0 + 72.0, 0.0)?;
+    let mut power = pips.take(Side::Left, 272.0, 0.0)?;
+    caption(ui, power.take(Side::Top, 20.0, 0.0)?, "POWER");
+    Pips::new(5).gel(Gel::LIME).show(ui, power, 3.6);
+    caption(ui, pips.take(Side::Top, 20.0, 0.0)?, "BUOYS");
+    let buoys = pips.take(Side::Left, 190.0, 0.0)?;
     Pips::new(5)
+        .gel(Gel::CHERRY)
+        .gap(0.25)
+        .show(ui, buoys.middle_band(54.0), 2.0);
+    caption(ui, hud.take(Side::Top, 20.0, 0.0)?, "BOOST");
+    Meter::new()
         .gel(Gel::LIME)
-        .show(ui, Rect::new(hud.x + 24.0, hud.y + 116.0, 250.0, 40.0), 3.6);
-    caption(
+        .segments(10)
+        .thickness(28.0)
+        .show(ui, hud.take(Side::Top, 44.0, 0.0)?, 0.72);
+    caption(ui, hud.take(Side::Top, 20.0, 0.0)?, "HULL");
+    Meter::new().gel(Gel::ORANGE).thickness(20.0).show(
         ui,
-        Rect::new(hud.x + 300.0, hud.y + 92.0, 200.0, 20.0),
-        "BUOYS",
-    );
-    Pips::new(5).gel(Gel::CHERRY).gap(0.25).show(
-        ui,
-        Rect::new(hud.x + 296.0, hud.y + 120.0, 160.0, 32.0),
-        2.0,
-    );
-    caption(
-        ui,
-        Rect::new(hud.x + 28.0, hud.y + 172.0, 200.0, 20.0),
-        "BOOST",
-    );
-    Meter::new().gel(Gel::LIME).segments(10).show(
-        ui,
-        Rect::new(hud.x + 24.0, hud.y + 196.0, 510.0, 28.0),
-        0.72,
-    );
-    caption(
-        ui,
-        Rect::new(hud.x + 28.0, hud.y + 234.0, 200.0, 20.0),
-        "HULL",
-    );
-    Meter::new().gel(Gel::ORANGE).show(
-        ui,
-        Rect::new(hud.x + 24.0, hud.y + 258.0, 510.0, 20.0),
+        hud.take_at_most(Side::Top, 34.0, 0.0),
         0.38,
     );
+    Some(())
+}
 
-    // The speedometer.
-    Dial::new(120.0)
-        .unit("KM/H")
-        .ticks(20.0, 4)
-        .redline(100.0)
-        .show(ui, Rect::new(1080.0, 220.0, 470.0, 470.0), 87.0);
-
-    // Gradients, orbs, bubbles and glints.
-    let row = Rect::new(480.0, 570.0, 560.0, 140.0);
-    GlassPanel::new().radius(18.0).show(ui, row);
-    let swatches = [
+/// Gradients and orbs on pale glass.
+fn swatches(ui: &mut Ui, area: Area) -> Option<()> {
+    let row = GlassPanel::new().radius(18.0).show(ui, area);
+    let mut row = row.inset(Insets::new(22.0, 0.0, 22.0, 0.0));
+    let gradients = row.take(Side::Left, 4.0 * 62.0 + 3.0 * 12.0, 12.0)?;
+    let stops = [
         (
             180.0,
             vec![
@@ -225,87 +273,96 @@ fn gallery(ui: &mut Ui, width: f32, height: f32, time: f32) {
             ],
         ),
     ];
-    for (i, (angle, stops)) in swatches.iter().enumerate() {
-        let r = Rect::new(row.x + 22.0 + i as f32 * 74.0, row.y + 22.0, 62.0, 96.0);
-        aqua::gradient_rect(ui, r, 14.0, *angle, stops);
+    for (swatch, (angle, stops)) in gradients
+        .even(Axis::Horizontal, 4, 12.0)
+        .into_iter()
+        .zip(&stops)
+    {
+        swatch.middle_band(96.0).show(ui, |ui, rect| {
+            aqua::gradient_rect(ui, rect, 14.0, *angle, stops)
+        });
     }
-    let orbs = [
-        Gel::AQUA,
-        Gel::LIME,
-        Gel::SUNSHINE,
-        Gel::ORANGE,
-        Gel::CHERRY,
-        Gel::GRAPE,
-    ];
-    for (i, gel) in orbs.into_iter().enumerate() {
-        let x = row.x + 338.0 + (i % 3) as f32 * 64.0;
-        let y = row.y + 42.0 + (i / 3) as f32 * 56.0;
-        aqua::orb(ui, Point::new(x, y), 22.0, gel, 1.0);
-    }
-    aqua::bubble(ui, Point::new(1180.0, 790.0), 70.0, [0.8, 0.96, 1.0, 1.0]);
-    aqua::bubble(ui, Point::new(1290.0, 720.0), 34.0, [0.8, 0.96, 1.0, 1.0]);
-    aqua::bubble(ui, Point::new(1360.0, 820.0), 48.0, [0.85, 1.0, 0.9, 1.0]);
-    aqua::glint(ui, Point::new(1155.0, 742.0), 54.0, 1.0);
+    // Six orbs, their glows crossing: one canvas, room round it for the
+    // glow of those at its edge.
+    let radius = 20.0;
+    let reach = radius + aqua::orb_reach(radius);
+    let (across, down) = (60.0, 50.0);
+    let orbs = row.take(Side::Left, 2.0 * across + 2.0 * reach, 0.0)?;
+    let orbs = orbs.middle_band(down + 2.0 * reach);
+    orbs.show(ui, |ui, rect| {
+        let gels = [
+            Gel::AQUA,
+            Gel::LIME,
+            Gel::SUNSHINE,
+            Gel::ORANGE,
+            Gel::CHERRY,
+            Gel::GRAPE,
+        ];
+        for (i, gel) in gels.into_iter().enumerate() {
+            let x = rect.x + reach + (i % 3) as f32 * across;
+            let y = rect.y + reach + (i / 3) as f32 * down;
+            aqua::orb(ui, Point::new(x, y), radius, gel, 1.0);
+        }
+    });
+    Some(())
+}
 
-    // The stock widgets under the Aqua theme.
-    let stock = Rect::new(60.0, 740.0, 980.0, 200.0);
-    GlassPanel::new().radius(20.0).show(ui, stock);
-    ui.heading(
-        Rect::new(stock.x + 24.0, stock.y + 14.0, 400.0, 28.0),
-        "Stock widgets, aqua::theme()",
-    );
-    ui.button_variant(
-        "stock-primary",
-        Rect::new(stock.x + 24.0, stock.y + 56.0, 150.0, 34.0),
-        "Primary",
-        ui_kit_immediate::Variant::Primary,
-    );
-    ui.button_variant(
-        "stock-normal",
-        Rect::new(stock.x + 188.0, stock.y + 56.0, 150.0, 34.0),
-        "Normal",
-        ui_kit_immediate::Variant::Normal,
-    );
-    ui.button_variant(
-        "stock-danger",
-        Rect::new(stock.x + 352.0, stock.y + 56.0, 150.0, 34.0),
-        "Quit",
-        ui_kit_immediate::Variant::Danger,
-    );
-    let mut on = true;
-    ui.checkbox(
-        "stock-check",
-        Rect::new(stock.x + 630.0, stock.y + 108.0, 160.0, 34.0),
-        "Rumble",
-        &mut on,
-    );
-    let mut volume = 0.65;
-    ui.slider(
-        "stock-slider",
-        Rect::new(stock.x + 24.0, stock.y + 108.0, 314.0, 34.0),
-        "Engine",
-        &mut volume,
-    );
-    ui.progress(
-        Rect::new(stock.x + 352.0, stock.y + 108.0, 260.0, 34.0),
-        0.4,
-    );
-    let mut name = String::from("Ryota");
-    ui.text_input(
-        "stock-name",
-        Rect::new(stock.x + 516.0, stock.y + 56.0, 300.0, 34.0),
-        &mut name,
-    );
+/// The stock widgets under the Aqua theme.
+fn stock_pane(ui: &mut Ui, area: Area) -> Option<()> {
+    let stock = GlassPanel::new().radius(20.0).show(ui, area);
+    let mut stock = stock.inset(Insets::new(24.0, 14.0, 24.0, 0.0));
+    stock.take(Side::Top, 28.0, 14.0)?.show(ui, |ui, rect| {
+        ui.heading(rect, "Stock widgets, aqua::theme()")
+    });
+    let [primary, normal, quit, name] = stock.take(Side::Top, 34.0, 18.0)?.split_n(
+        Axis::Horizontal,
+        [
+            Size::Fixed(150.0),
+            Size::Fixed(150.0),
+            Size::Fixed(150.0),
+            Size::Fixed(300.0),
+        ],
+        14.0,
+    )?;
+    use ui_kit_immediate::Variant;
+    for (area, id, label, variant) in [
+        (primary, "stock-primary", "Primary", Variant::Primary),
+        (normal, "stock-normal", "Normal", Variant::Normal),
+        (quit, "stock-danger", "Quit", Variant::Danger),
+    ] {
+        area.show(ui, |ui, rect| {
+            ui.button_variant(id, rect, label, variant);
+        });
+    }
+    name.show(ui, |ui, rect| {
+        let mut name = String::from("Ryota");
+        ui.text_input("stock-name", rect, &mut name);
+    });
+    let [slider, progress, check, _] = stock.take(Side::Top, 34.0, 14.0)?.split_n(
+        Axis::Horizontal,
+        [
+            Size::Fixed(314.0),
+            Size::Fixed(260.0),
+            Size::Fixed(160.0),
+            Size::FILL,
+        ],
+        14.0,
+    )?;
+    slider.show(ui, |ui, rect| {
+        let mut volume = 0.65;
+        ui.slider("stock-slider", rect, "Engine", &mut volume);
+    });
+    progress.show(ui, |ui, rect| ui.progress(rect, 0.4));
+    check.show(ui, |ui, rect| {
+        let mut on = true;
+        ui.checkbox("stock-check", rect, "Rumble", &mut on);
+    });
     Label::new().size(14.0).color(aqua::NAVY).show(
         ui,
-        Rect::new(stock.x + 24.0, stock.y + 156.0, 900.0, 24.0),
+        stock.take(Side::Top, 24.0, 0.0)?,
         "Panels, cards and popups are frosted glass; buttons are capsules; tooltips are pale yellow.",
     );
-    GelButton::new("GO!").gel(Gel::LIME).font_size(30.0).show(
-        ui,
-        "go",
-        Rect::new(1180.0, 880.0, 360.0, 76.0),
-    );
+    Some(())
 }
 
 fn main() -> Result<()> {
@@ -345,13 +402,16 @@ fn main() -> Result<()> {
     ui.set_shared_text_measure(renderer.text_measure());
     ui.theme = aqua::theme();
     ui.style = aqua::style();
-    ui.begin(Input {
-        viewport: Some(Rect::new(0.0, 0.0, width as f32, height as f32)),
-        // The pointer rests on the second menu button, to show it hovered.
-        pointer: Some(Point::new(250.0, 418.0)),
-        ..Default::default()
-    });
-    gallery(&mut ui, width as f32, height as f32, time);
+    let page = Area::begin(
+        &mut ui,
+        Input {
+            viewport: Some(Rect::new(0.0, 0.0, width as f32, height as f32)),
+            // The pointer rests on the second menu button, to show it hovered.
+            pointer: Some(Point::new(250.0, 418.0)),
+            ..Default::default()
+        },
+    );
+    gallery(&mut ui, page, time);
     let commands = ui.end().to_vec();
 
     let target = renderer.create_texture(width, height)?;

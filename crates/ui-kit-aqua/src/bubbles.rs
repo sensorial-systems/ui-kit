@@ -11,7 +11,7 @@
 //! soft halo and thin spikes, the long ones horizontal and vertical.
 
 use ui_kit_core::{Color, Point, Rect};
-use ui_kit_immediate::Ui;
+use ui_kit_immediate::{Area, Ui};
 
 use crate::color::{mix, white, with_alpha};
 use crate::mesh::{Mesh, Vertex};
@@ -63,7 +63,7 @@ pub fn bubble_mesh(mesh: &mut Mesh, center: Point, radius: f32, tint: Color, alp
     });
 }
 
-/// A single bubble.
+/// A single bubble: a mark, drawn inside an area.
 pub fn bubble(ui: &mut Ui, center: Point, radius: f32, tint: Color) {
     let mut mesh = Mesh::new();
     bubble_mesh(&mut mesh, center, radius, tint, 1.0);
@@ -147,8 +147,13 @@ impl Bubbles {
         self
     }
 
-    /// Where bubble `i` is at `time`, and its radius and opacity.
-    pub fn bubble(&self, rect: Rect, time: f32, i: usize) -> (Point, f32, f32) {
+    /// Where bubble `i` of the field in `area` is at `time`, and its
+    /// radius and opacity.
+    pub fn bubble(&self, area: &Area, time: f32, i: usize) -> (Point, f32, f32) {
+        self.place(area.rect(), time, i)
+    }
+
+    fn place(&self, rect: Rect, time: f32, i: usize) -> (Point, f32, f32) {
         let i = i as u32;
         let size = noise(i, self.seed, 1);
         let radius = self.sizes[0] + (self.sizes[1] - self.sizes[0]) * size * size;
@@ -169,19 +174,24 @@ impl Bubbles {
         (Point::new(x, y), radius, fade.clamp(0.0, 1.0) * self.alpha)
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect, time: f32) {
-        let mut mesh = Mesh::new();
-        for i in 0..self.count {
-            let (center, radius, alpha) = self.bubble(rect, time, i);
-            bubble_mesh(&mut mesh, center, radius, self.tint, alpha);
-        }
-        ui.with_clip(rect, |ui| mesh.draw(ui));
+    /// Draw the field rising through `area`, held inside it. It borrows
+    /// the area: bubbles behind a screen are drawn under what's cut from
+    /// it after.
+    pub fn show(&self, ui: &mut Ui, area: &Area, time: f32) {
+        area.canvas(ui, |ui, rect| {
+            let mut mesh = Mesh::new();
+            for i in 0..self.count {
+                let (center, radius, alpha) = self.place(rect, time, i);
+                bubble_mesh(&mut mesh, center, radius, self.tint, alpha);
+            }
+            mesh.draw(ui);
+        });
     }
 }
 
-/// `count` bubbles rising through `rect` at `time` seconds.
-pub fn bubbles(ui: &mut Ui, rect: Rect, time: f32, count: usize) {
-    Bubbles::new(count).show(ui, rect, time);
+/// `count` bubbles rising through `area` at `time` seconds.
+pub fn bubbles(ui: &mut Ui, area: &Area, time: f32, count: usize) {
+    Bubbles::new(count).show(ui, area, time);
 }
 
 /// Add a glint to `mesh`: a starburst `size` pixels across at `center`,

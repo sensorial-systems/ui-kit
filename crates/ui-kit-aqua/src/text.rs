@@ -12,10 +12,10 @@
 //! hard step to the deep colour below.
 
 use ui_kit_core::{Color, Point, Rect, Style, TextAlign};
-use ui_kit_immediate::{FontFamily, TextOverflow, Ui};
+use ui_kit_immediate::{Area, FontFamily, TextOverflow, Ui};
 
 use crate::color::{white, with_alpha, Gel, NAVY};
-use crate::mesh::{sample, Stop};
+use crate::mesh::{band, moved, sample, Stop};
 
 /// A glossy, outlined, glowing line of headline text.
 #[derive(Clone, Debug)]
@@ -156,13 +156,19 @@ impl<'a> GlossyText<'a> {
         ui.with_style(style, |ui| ui.label(rect, self.text));
     }
 
-    /// Draw it centred on its capitals in `rect` (which should be at least
-    /// `1.4 × size` tall, so the descenders and the effects are not cut).
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
+    /// Draw it centred on its capitals in `area` (which should be at least
+    /// `1.4 × size` tall, and wider than the text by its glow, so the
+    /// descenders and the effects are not cut at its edge).
+    pub fn show(&self, ui: &mut Ui, area: Area) {
         if self.text.is_empty() {
             return;
         }
-        let at = |dx: f32, dy: f32| Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height);
+        area.show(ui, |ui, rect| self.paint(ui, rect));
+    }
+
+    /// The text centred in `rect`, inside the area being drawn.
+    fn paint(&self, ui: &mut Ui, rect: Rect) {
+        let at = |dx: f32, dy: f32| moved(rect, dx, dy);
         // A halo: two rings of faint copies. Each copy adds a little, so
         // the alpha per copy is what makes the total come out at the
         // colour's own.
@@ -223,13 +229,13 @@ impl<'a> GlossyText<'a> {
                 continue;
             }
             let color = sample(&self.fill, t);
-            let clip = Rect::new(rect.x - extra, top, rect.width + 2.0 * extra, bottom - top);
+            let clip = band(rect, top, bottom, extra);
             ui.with_clip(clip, |ui| self.line(ui, rect, color));
         }
     }
 }
 
-/// A glossy aqua headline of `size` pixels, centred in `rect`.
-pub fn glossy_text(ui: &mut Ui, rect: Rect, text: &str, size: f32) {
-    GlossyText::new(text, size).show(ui, rect);
+/// A glossy aqua headline of `size` pixels, centred in `area`.
+pub fn glossy_text(ui: &mut Ui, area: Area, text: &str, size: f32) {
+    GlossyText::new(text, size).show(ui, area);
 }

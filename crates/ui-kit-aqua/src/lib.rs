@@ -12,14 +12,23 @@
 //! let renderer = WgpuRenderer::with_custom(&gpu, format, VectorRenderer::new(&gpu, format))?;
 //! ui.theme = ui_kit_aqua::theme();
 //! ui.style = ui_kit_aqua::style(); // the raw controls (`ui.button`, `slider`..) read `ui.style`
-//! ui.begin(input);
-//! aqua::aero_backdrop(&mut ui, screen, time);
+//! let mut page = Area::begin(&mut ui, input);
+//! aqua::aero_backdrop(&mut ui, &page, time);
+//! let title = page.take(Side::Top, 150.0, 0.0).unwrap();
 //! aqua::GlossyText::new("AQUA RUSH", 72.0).italic(true).show(&mut ui, title);
+//! let button = page.take(Side::Top, aqua::gel_room(52.0), 0.0).unwrap();
 //! if aqua::GelButton::new("RACE").gel(Gel::LIME).show(&mut ui, "race", button).clicked { .. }
-//! aqua::GlassPanel::dark().show(&mut ui, hud);
-//! aqua::Dial::new(120.0).unit("KM/H").show(&mut ui, dial, speed);
-//! aqua::pips(&mut ui, pips_rect, 5, power, Gel::LIME);
+//! let hud = aqua::GlassPanel::dark().show(&mut ui, hud_area); // the glass, to cut from
+//! aqua::Dial::new(120.0).unit("KM/H").show(&mut ui, dial_area, speed);
+//! aqua::pips(&mut ui, pips_area, 5, power, Gel::LIME);
 //! ```
+//!
+//! Each component is placed by the [`Area`](ui_kit_immediate::Area) it's
+//! given and draws only inside it, its shadow and glow included: a gel
+//! keeps [`gel_reach`] round its shape for them, a glass pane
+//! [`GlassPanel::SHADOW`], an orb [`orb_reach`]. The backdrop and the
+//! bubbles borrow theirs, to lie under what's cut from it after. Orbs,
+//! bubbles, glints and gradients are marks, drawn inside an area.
 //!
 //! - [`theme`], [`palette`] and [`style`]: the stock widgets in the look.
 //! - [`Gel`]: the tints, each a deep, base and glow shade.
@@ -49,7 +58,10 @@ pub use color::{
     HORIZON, LAGOON, NAVY, SHADOW, SKY, SKY_DEEP, SLATE,
 };
 pub use gauges::{dial, meter, pips, Dial, Meter, Pips};
-pub use gel::{gel_button, gel_mesh, orb, orb_mesh, paint_gel, pill, GelButton, GelLook, Pill};
+pub use gel::{
+    gel_button, gel_mesh, gel_reach, gel_room, orb, orb_mesh, orb_reach, paint_gel, pill,
+    GelButton, GelLook, Pill,
+};
 pub use glass::{glass_panel, GlassPanel};
 pub use gradient::{
     gradient_line, gradient_mesh, gradient_rect, gradient_rect_radii, radial_gradient,

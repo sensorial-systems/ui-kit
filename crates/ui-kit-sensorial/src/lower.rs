@@ -155,14 +155,27 @@ mod tests {
     use crate::color::{palette, theme};
     use ui_kit_core::Rect;
     use ui_kit_immediate::components::{Button, ButtonVariant, Card, TextInput};
-    use ui_kit_immediate::{Input, Ui};
+    use ui_kit_immediate::{Area, Input, Side, Ui};
 
-    fn frame(draw: impl FnOnce(&mut Ui)) -> Vec<DrawCommand> {
+    /// A frame on a page 400 by 300, its commands.
+    fn frame(draw: impl FnOnce(&mut Ui, Area)) -> Vec<DrawCommand> {
         let mut ui = Ui::default();
         ui.theme = theme();
-        ui.begin(Input::default());
-        draw(&mut ui);
+        let page = Area::begin(
+            &mut ui,
+            Input {
+                viewport: Some(Rect::new(0.0, 0.0, 400.0, 300.0)),
+                ..Input::default()
+            },
+        );
+        draw(&mut ui, page);
         ui.end().to_vec()
+    }
+
+    /// A button's room: 120 by 40 off the top left of the page.
+    fn button(mut page: Area) -> Area {
+        let mut row = page.take(Side::Top, 40.0, 0.0).unwrap();
+        row.take(Side::Left, 120.0, 0.0).unwrap()
     }
 
     fn kinds(commands: &[DrawCommand]) -> Vec<&str> {
@@ -171,12 +184,10 @@ mod tests {
 
     #[test]
     fn a_button_is_a_pill_of_glass_with_its_label_over_it() {
-        let commands = frame(|ui| {
-            Button::new("Save").variant(ButtonVariant::Secondary).show(
-                ui,
-                "save",
-                Rect::new(0.0, 0.0, 120.0, 40.0),
-            );
+        let commands = frame(|ui, page| {
+            Button::new("Save")
+                .variant(ButtonVariant::Secondary)
+                .show(ui, "save", button(page));
         });
         let lowered = lower(commands, &palette());
         assert_eq!(kinds(&lowered), [GLASS_PANEL, "button"]);
@@ -188,8 +199,8 @@ mod tests {
 
     #[test]
     fn the_primary_button_stays_solid_white() {
-        let commands = frame(|ui| {
-            Button::new("Go").show(ui, "go", Rect::new(0.0, 0.0, 120.0, 40.0));
+        let commands = frame(|ui, page| {
+            Button::new("Go").show(ui, "go", button(page));
         });
         let lowered = lower(commands, &palette());
         assert_eq!(kinds(&lowered), ["button"]);
@@ -199,10 +210,12 @@ mod tests {
 
     #[test]
     fn a_card_and_a_field_are_glass() {
-        let commands = frame(|ui| {
-            Card::new().show(ui, Rect::new(0.0, 0.0, 300.0, 200.0));
+        let commands = frame(|ui, mut page| {
+            let card = page.take(Side::Top, 200.0, 0.0).unwrap();
+            let mut on_card = Card::new().show(ui, card);
             let mut text = String::from("hello");
-            TextInput::new("Name").show(ui, "name", Rect::new(10.0, 10.0, 200.0, 36.0), &mut text);
+            let field = on_card.take(Side::Top, 36.0, 0.0).unwrap();
+            TextInput::new("Name").show(ui, "name", field, &mut text);
         });
         let lowered = lower(commands, &palette());
         let panes = lowered.iter().filter(|c| c.kind == GLASS_PANEL).count();
@@ -212,11 +225,11 @@ mod tests {
 
     #[test]
     fn a_disabled_surface_stays_as_it_was() {
-        let commands = frame(|ui| {
+        let commands = frame(|ui, page| {
             Button::new("No")
                 .variant(ButtonVariant::Secondary)
                 .disabled(true)
-                .show(ui, "no", Rect::new(0.0, 0.0, 120.0, 40.0));
+                .show(ui, "no", button(page));
         });
         let lowered = lower(commands, &palette());
         assert_eq!(kinds(&lowered), ["button"]);

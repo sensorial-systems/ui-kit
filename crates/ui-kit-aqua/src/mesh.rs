@@ -14,7 +14,7 @@
 //! however coarse the shape's own tessellation.
 
 use ui_kit_core::{Color, Point, Rect};
-use ui_kit_immediate::{vector, Ui};
+use ui_kit_immediate::{vector, Insets, Ui};
 
 /// A vertex: `[x, y, r, g, b, a]`.
 pub type Vertex = [f32; 6];
@@ -112,12 +112,45 @@ pub fn round_rect(rect: Rect, radius: f32) -> Vec<Point> {
 
 /// `rect` shrunk by `by` on every side.
 pub fn inset(rect: Rect, by: f32) -> Rect {
-    Rect::new(
-        rect.x + by,
-        rect.y + by,
-        (rect.width - 2.0 * by).max(0.0),
-        (rect.height - 2.0 * by).max(0.0),
-    )
+    rect.inset(by)
+}
+
+/// `rect` moved `dx` across and `dy` down, its size kept: a shadow under
+/// a shape, a label pressed in with its button.
+pub fn moved(rect: Rect, dx: f32, dy: f32) -> Rect {
+    rect.inset_by(Insets::new(dx, dy, -dx, -dy))
+}
+
+/// `rect` grown by `by` on every side: a halo round a shape.
+pub fn grown(rect: Rect, by: f32) -> Rect {
+    rect.inset_by(Insets::all(-by))
+}
+
+/// The box `2 * half[0]` wide and `2 * half[1]` tall round `center`: a
+/// label set at a point, a round thing's box.
+pub fn centred_on(center: Point, half: [f32; 2]) -> Rect {
+    Rect::default().inset_by(Insets::new(
+        center.x - half[0],
+        center.y - half[1],
+        -(center.x + half[0]),
+        -(center.y + half[1]),
+    ))
+}
+
+/// The square `2 * radius` across round `center`.
+pub fn square(center: Point, radius: f32) -> Rect {
+    centred_on(center, [radius; 2])
+}
+
+/// The band of `rect` from `top` to `bottom` down the page, reaching
+/// `beyond` past its sides.
+pub fn band(rect: Rect, top: f32, bottom: f32, beyond: f32) -> Rect {
+    rect.inset_by(Insets::new(
+        -beyond,
+        top - rect.y,
+        -beyond,
+        rect.bottom() - bottom,
+    ))
 }
 
 /// An ellipse of `radii` around `center`, turned by `rotation` radians,

@@ -8,10 +8,10 @@
 //! scene and a white rim, bright on top, catches the light along the edge.
 
 use ui_kit_core::{Color, Material, Rect, Style};
-use ui_kit_immediate::Ui;
+use ui_kit_immediate::{Area, Insets, Ui};
 
 use crate::color::{mix, white, with_alpha, SHADOW};
-use crate::mesh::{arc_segments, inset, rounded_rect, Mesh};
+use crate::mesh::{arc_segments, inset, moved, rounded_rect, Mesh};
 
 /// A pane of tinted, frosted glass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,14 +79,27 @@ impl GlassPanel {
         self
     }
 
-    pub fn show(&self, ui: &mut Ui, rect: Rect) {
+    /// The room round a pane its shadow falls in: a pane given an area
+    /// draws its shadow there and the glass inside this.
+    pub const SHADOW: Insets = Insets::new(18.0, 12.0, 18.0, 24.0);
+
+    /// Draws the pane in `area`, its shadow round the edge
+    /// ([`GlassPanel::SHADOW`]) and the glass inside that, and gives back
+    /// the glass, to cut what's on it from.
+    pub fn show(&self, ui: &mut Ui, area: Area) -> Area {
+        area.canvas(ui, |ui, rect| self.paint(ui, rect.inset_by(Self::SHADOW)));
+        area.inset(Self::SHADOW)
+    }
+
+    /// The pane at `rect`, inside the area being drawn.
+    fn paint(&self, ui: &mut Ui, rect: Rect) {
         if rect.width <= 2.0 || rect.height <= 2.0 {
             return;
         }
         let r = self.radius.min(rect.width.min(rect.height) * 0.5).max(0.0);
         if self.shadow > 0.0 {
             ui.shadow_box(
-                Rect::new(rect.x, rect.y + 6.0, rect.width, rect.height),
+                moved(rect, 0.0, 6.0),
                 r,
                 18.0,
                 with_alpha(SHADOW, SHADOW[3] * 0.85 * self.shadow),
@@ -159,7 +172,7 @@ impl GlassPanel {
     }
 }
 
-/// A pane of pale aqua frosted glass over `rect`.
-pub fn glass_panel(ui: &mut Ui, rect: Rect) {
-    GlassPanel::new().show(ui, rect);
+/// A pane of pale aqua frosted glass in `area`; gives back the glass.
+pub fn glass_panel(ui: &mut Ui, area: Area) -> Area {
+    GlassPanel::new().show(ui, area)
 }

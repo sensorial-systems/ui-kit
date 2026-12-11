@@ -7,8 +7,8 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::OnceLock;
 use ui_kit_immediate::{
-    Color, CursorIcon, FontFamily, Key, Paint, Placement, Rect, Response, Style, TextAlign, TextArea, TextNavigation,
-    TextOverflow, Ui, Vec2,
+    Area, Axis, Color, CursorIcon, FontFamily, Insets, Key, Layer, Paint, Placement, Rect, Response, Side, Style,
+    TextAlign, TextArea, TextNavigation, TextOverflow, Ui,
 };
 
 /// The editor's least height.
@@ -218,60 +218,110 @@ fn picker_width(ui: &Ui, look: &CodeEditorLook, names: &[&str]) -> f32 {
     widest.ceil() + 2.0 * PICKER_PAD.0 + 2.0
 }
 
-/// The language picker: a box showing the chosen language that opens a list
-/// of them under it. Returns whether the choice changed.
-fn picker(ui: &mut Ui, id: &str, rect: Rect, options: &[&str], selected: &mut usize, look: &CodeEditorLook) -> bool {
-    let response = ui.interact(id, rect);
-    if response.hovered {
-        ui.set_cursor(CursorIcon::Pointer);
-    }
-    frame(ui, rect, look.picker, Some(look.picker_border), 2.0);
-    let text = picker_text(look);
-    let text_rect = Rect::new(
-        rect.x + PICKER_PAD.0 + 1.0,
-        rect.y,
-        (rect.width - 2.0 * PICKER_PAD.0 - 2.0).max(0.0),
-        rect.height,
-    );
-    text.paint(ui, text_rect, options.get(*selected).copied().unwrap_or_default(), TextAlign::Left);
-    if response.clicked {
-        ui.toggle_popup(id);
-    }
+/// The room round a popup's surface its shadow is drawn in.
+const SHADOW: f32 = 12.0;
 
-    let row = text.size * 1.15 + 2.0;
-    let size = Vec2::new(rect.width, row * options.len() as f32 + 2.0);
+/// Room floating under `anchor` for a popup's surface `width` by `height`,
+/// cut from `from`, with room round it for the surface's shadow; and where
+/// in that room the surface is. The surface lines up with the anchor's left
+/// edge, and its shadow is on the side away from the anchor.
+fn float_popup(from: &Area, anchor: Rect, width: f32, height: f32) -> (Area, Insets) {
+    // Asked for from SHADOW left of the anchor, so the surface is under it.
+    let reach = anchor.inset_by(Insets::new(-SHADOW, 0.0, SHADOW, 0.0));
+    let room = from.float(reach, width + 2.0 * SHADOW, height + SHADOW, Placement::Below, 2.0);
+    let above = room.rect().bottom() <= anchor.y + 0.01;
+    let insets = if above {
+        Insets::new(SHADOW, SHADOW, SHADOW, 0.0)
+    } else {
+        Insets::new(SHADOW, 0.0, SHADOW, SHADOW)
+    };
+    (room, insets)
+}
+
+/// A popup's surface at `rect`, over its shadow: a box in the menu's
+/// colours with a border, its corners `radius` round.
+fn surface(ui: &mut Ui, rect: Rect, look: &CodeEditorLook, radius: f32, shadow: f32) {
+    let below = rect.inset_by(Insets::new(0.0, 2.0, 0.0, -2.0));
+    ui.shadow_box(below, radius + 2.0, 10.0, [0.0, 0.0, 0.0, shadow]);
     let backing = Style {
         fill: look.menu,
         stroke: look.menu_border,
         stroke_width: 1.0,
-        radius: 0.0,
+        radius,
         ..Style::default()
     };
-    let saved = std::mem::replace(&mut ui.theme.popup, backing);
-    let shadow = std::mem::replace(&mut ui.theme.palette.shadow, [0.0, 0.0, 0.0, 0.25]);
-    let chosen = ui.popup(id, rect, size, Placement::Below, |ui, area| {
-        let mut chosen = None;
-        for (index, option) in options.iter().enumerate() {
-            let row_rect = Rect::new(area.x + 1.0, area.y + 1.0 + index as f32 * row, area.width - 2.0, row);
-            let response = ui.interact(&format!("{id}.option.{index}"), row_rect);
-            let highlighted = response.hovered || (index == *selected && !ui.pointer_over(area));
+    ui.with_style(backing, |ui| ui.panel(rect));
+}
+
+/// Whether the popup `id`, its surface at `surface` and opened by `anchor`,
+/// is put away this frame -- by Escape when nothing is open over it, or by
+/// a press outside it and its anchor -- and closes it if so.
+fn dismissed(ui: &mut Ui, id: &str, surface: Rect, anchor: Rect) -> bool {
+    let escape = ui.is_topmost_popup(id) && ui.consume_key(Key::Escape);
+    let outside = ui.pressed()
+        && ui
+            .input()
+            .pointer
+            .is_some_and(|p| !surface.contains(p) && !anchor.contains(p));
+    if escape || outside {
+        ui.close_popup(id);
+    }
+    escape || outside
+}
+
+/// The language picker: a box showing the chosen language that opens a list
+/// of them under it. Returns whether the choice changed.
+fn picker(ui: &mut Ui, id: &str, area: Area, options: &[&str], selected: &mut usize, look: &CodeEditorLook) -> bool {
+    let anchor = area.rect();
+    let response = ui.interact(id, anchor);
+    if response.hovered {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    let text = picker_text(look);
+    area.canvas(ui, |ui, rect| {
+        frame(ui, rect, look.picker, Some(look.picker_border), 2.0);
+        let room = rect.inset_by(Insets::symmetric(PICKER_PAD.0 + 1.0, 0.0));
+        text.paint(ui, room, options.get(*selected).copied().unwrap_or_default(), TextAlign::Left);
+    });
+    if response.clicked {
+        ui.toggle_popup(id);
+    }
+    if !ui.is_popup_open(id) {
+        return false;
+    }
+
+    let row = text.size * 1.15 + 2.0;
+    let (room, insets) = float_popup(&area, anchor, anchor.width, row * options.len() as f32 + 2.0);
+    let surface_rect = room.rect().inset_by(insets);
+    if dismissed(ui, id, surface_rect, anchor) {
+        return false;
+    }
+    let over = room.canvas(ui, |ui, _| {
+        ui.reserve(Layer::OVERLAY, surface_rect);
+        surface(ui, surface_rect, look, 0.0, 0.25);
+        ui.pointer_over(surface_rect)
+    });
+    let mut list = room.inset(insets).pad(1.0);
+    let mut chosen = None;
+    for (index, option) in options.iter().enumerate() {
+        let Some(slot) = list.take(Side::Top, row, 0.0) else { break };
+        slot.show(ui, |ui, at| {
+            let response = ui.interact(&format!("{id}.option.{index}"), at);
+            let highlighted = response.hovered || (index == *selected && !over);
             if highlighted {
-                fill(ui, row_rect, look.menu_highlight);
+                fill(ui, at, look.menu_highlight);
             }
             let text = Text {
                 color: if highlighted { look.menu_highlight_text } else { look.menu_text },
                 ..picker_text(look)
             };
-            text.paint(ui, Rect::new(row_rect.x + 4.0, row_rect.y, row_rect.width - 8.0, row), option, TextAlign::Left);
+            text.paint(ui, at.inset_by(Insets::symmetric(4.0, 0.0)), option, TextAlign::Left);
             if response.clicked {
                 chosen = Some(index);
             }
-        }
-        chosen
-    });
-    ui.theme.popup = saved;
-    ui.theme.palette.shadow = shadow;
-    match chosen.flatten() {
+        });
+    }
+    match chosen {
         Some(index) => {
             ui.close_popup(id);
             let changed = index != *selected;
@@ -455,8 +505,8 @@ impl<'a> CodeEditor<'a> {
         16.0 + label_text(look).width(ui, "Language:") + 8.0 + picker_width(ui, look, &names) + 2.0
     }
 
-    /// Draw the editor into `rect`. Returns whether the text changed.
-    pub fn show(&self, ui: &mut Ui, id: &str, rect: Rect, text: &mut String) -> bool {
+    /// Draw the editor in `area`. Returns whether the text changed.
+    pub fn show(&self, ui: &mut Ui, id: &str, area: Area, text: &mut String) -> bool {
         let look = self.the_look();
         let mut state: State = ui.data(id).unwrap_or_default();
         let registry = LanguageRegistry::get();
@@ -467,145 +517,141 @@ impl<'a> CodeEditor<'a> {
             .or_else(|| self.language.map(str::to_string))
             .unwrap_or_else(|| registry.default_language().id.to_string());
 
-        frame(ui, rect, look.background, Some(look.border), 0.0);
-        let inner = Rect::new(rect.x + 1.0, rect.y + 1.0, (rect.width - 2.0).max(0.0), (rect.height - 2.0).max(0.0));
+        area.canvas(ui, |ui, rect| frame(ui, rect, look.background, Some(look.border), 0.0));
+        let mut inner = area.pad(1.0);
 
-        // The toolbar: the language's name, or the language picker.
+        // The toolbar and the rule under it; the strip that names the
+        // problems found, along the bottom; the code between.
         let label = label_text(look);
         let toolbar_height = label.line_height.max(picker_height(look)) + 8.0;
-        let toolbar = Rect::new(inner.x, inner.y, inner.width, toolbar_height);
-        // The strip that names the problems found, under the code.
-        let status_height = if self.support.is_some() { label.line_height + 10.0 } else { 0.0 };
-        let mut changed = false;
-        ui.with_clip(inner, |ui| {
-            fill(ui, toolbar, look.toolbar);
-            fill(ui, Rect::new(toolbar.x, toolbar.bottom(), toolbar.width, 1.0), look.rule);
-            match self.support {
-                Some(support) => {
-                    let at = Rect::new(toolbar.x + 8.0, toolbar.y, (toolbar.width - 16.0).max(0.0), toolbar.height);
-                    label.paint(ui, at, support.name(), TextAlign::Left);
-                }
-                None => {
-                    let label_width = label.width(ui, "Language:");
-                    label.paint(ui, Rect::new(toolbar.x + 8.0, toolbar.y, label_width, toolbar.height), "Language:", TextAlign::Left);
-                    let languages = registry.languages();
-                    let names: Vec<&str> = languages.iter().map(|l| l.name).collect();
-                    let mut selected = languages.iter().position(|l| l.id == language).unwrap_or(0);
-                    let at = Rect::new(
-                        toolbar.x + 8.0 + label_width + 8.0,
-                        toolbar.y + 4.0,
-                        picker_width(ui, look, &names),
-                        picker_height(look),
-                    );
-                    if picker(ui, &format!("{id}.language"), at, &names, &mut selected, look) {
-                        state.language = Some(languages[selected].id.to_string());
-                    }
+        let toolbar = inner.take_at_most(Side::Top, toolbar_height, 0.0);
+        let rule = inner.take_at_most(Side::Top, 1.0, 0.0);
+        let strip = self
+            .support
+            .map(|_| inner.take_at_most(Side::Bottom, label.line_height + 10.0, 0.0));
+
+        // The toolbar: the language's name, or the language picker.
+        toolbar.canvas(ui, |ui, rect| fill(ui, rect, look.toolbar));
+        rule.show(ui, |ui, rect| fill(ui, rect, look.rule));
+        let mut toolbar = toolbar.inset(Insets::symmetric(8.0, 0.0));
+        match self.support {
+            Some(support) => toolbar.show(ui, |ui, rect| label.paint(ui, rect, support.name(), TextAlign::Left)),
+            None => {
+                let label_width = label.width(ui, "Language:");
+                toolbar
+                    .take_at_most(Side::Left, label_width, 8.0)
+                    .show(ui, |ui, rect| label.paint(ui, rect, "Language:", TextAlign::Left));
+                let languages = registry.languages();
+                let names: Vec<&str> = languages.iter().map(|l| l.name).collect();
+                let mut selected = languages.iter().position(|l| l.id == language).unwrap_or(0);
+                let mut slot = toolbar
+                    .take_at_most(Side::Left, picker_width(ui, look, &names), 0.0)
+                    .inset(Insets::new(0.0, 4.0, 0.0, 0.0));
+                let at = slot.take_at_most(Side::Top, picker_height(look), 0.0);
+                if picker(ui, &format!("{id}.language"), at, &names, &mut selected, look) {
+                    state.language = Some(languages[selected].id.to_string());
                 }
             }
+        }
 
-            // The editor: line numbers, then the text.
-            let area = Rect::new(
-                inner.x,
-                toolbar.bottom() + 1.0,
-                inner.width,
-                (inner.bottom() - status_height - toolbar.bottom() - 1.0).max(0.0),
-            );
-            let line_count = text.lines().count().max(1) + usize::from(text.ends_with('\n'));
-            let digits = line_count.to_string().len() as f32;
-            let gutter_width = (digits * 8.0 + 16.0).max(35.0);
-            let gutter = Rect::new(area.x, area.y, gutter_width, area.height);
-            let view = Rect::new(gutter.right(), area.y, (area.width - gutter_width).max(0.0), area.height);
+        // The editor: line numbers, then the text.
+        let line_count = text.lines().count().max(1) + usize::from(text.ends_with('\n'));
+        let digits = line_count.to_string().len() as f32;
+        let gutter_width = (digits * 8.0 + 16.0).max(35.0);
+        let mut gutter = inner.take_at_most(Side::Left, gutter_width, 0.0);
+        let view = inner;
 
-            // The text is coloured again only when it changed -- unless a
-            // language colours it, which keeps what it found itself. The
-            // problems found are kept for the strip along the bottom.
-            let problems = RefCell::new(Vec::<Diagnostic>::new());
-            let cache = RefCell::new(state.highlighted.take());
-            let highlight = |value: &str| -> Vec<(Range<usize>, Paint)> {
-                if let Some(support) = self.support {
-                    let colours = support
-                        .highlight(value)
+        // The text is coloured again only when it changed -- unless a
+        // language colours it, which keeps what it found itself. The
+        // problems found are kept for the strip along the bottom.
+        let problems = RefCell::new(Vec::<Diagnostic>::new());
+        let cache = RefCell::new(state.highlighted.take());
+        let highlight = |value: &str| -> Vec<(Range<usize>, Paint)> {
+            if let Some(support) = self.support {
+                let colours = support
+                    .highlight(value)
+                    .into_iter()
+                    .filter_map(|(range, scope)| look.paint(scope).map(|paint| (range, paint)))
+                    .collect();
+                let mut found = support.diagnostics(value);
+                found.sort_by_key(|d| d.severity != Severity::Error);
+                let lines: Vec<(Range<usize>, Color)> = found
+                    .iter()
+                    .map(|d| {
+                        let colour = if d.severity == Severity::Error { look.error } else { look.warning };
+                        (visible(value, &d.range), colour)
+                    })
+                    .collect();
+                *problems.borrow_mut() = found;
+                return underlined(value, colours, &lines, look.foreground);
+            }
+            let mut cache = cache.borrow_mut();
+            if let Some((last, lang, spans)) = &*cache {
+                if last == value && *lang == language {
+                    return spans.clone();
+                }
+            }
+            let spans: Vec<(Range<usize>, Paint)> = HighlightEngine::new_with_language(&language)
+                .map(|engine| {
+                    engine
+                        .spans(value)
                         .into_iter()
                         .filter_map(|(range, scope)| look.paint(scope).map(|paint| (range, paint)))
-                        .collect();
-                    let mut found = support.diagnostics(value);
-                    found.sort_by_key(|d| d.severity != Severity::Error);
-                    let lines: Vec<(Range<usize>, Color)> = found
-                        .iter()
-                        .map(|d| {
-                            let colour = if d.severity == Severity::Error { look.error } else { look.warning };
-                            (visible(value, &d.range), colour)
-                        })
-                        .collect();
-                    *problems.borrow_mut() = found;
-                    return underlined(value, colours, &lines, look.foreground);
-                }
-                let mut cache = cache.borrow_mut();
-                if let Some((last, lang, spans)) = &*cache {
-                    if last == value && *lang == language {
-                        return spans.clone();
-                    }
-                }
-                let spans: Vec<(Range<usize>, Paint)> = HighlightEngine::new_with_language(&language)
-                    .map(|engine| {
-                        engine
-                            .spans(value)
-                            .into_iter()
-                            .filter_map(|(range, scope)| look.paint(scope).map(|paint| (range, paint)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                *cache = Some((value.to_string(), language.clone(), spans.clone()));
-                spans
-            };
-            let code = Text {
-                size: look.font_size,
-                family: FontFamily::Monospace,
-                color: look.foreground,
-                line_height: look.line_height(),
-            };
-            let editor = TextArea {
-                wrap: false,
-                tab_spaces: Some(4),
-                auto_indent: true,
-                highlight: Some(&highlight),
-                padding: (8.0, 8.0),
-                line_height: code.line_height,
-                selection: look.selection,
-                caret: look.caret,
-                readonly: self.readonly,
-            };
+                        .collect()
+                })
+                .unwrap_or_default();
+            *cache = Some((value.to_string(), language.clone(), spans.clone()));
+            spans
+        };
+        let code = Text {
+            size: look.font_size,
+            family: FontFamily::Monospace,
+            color: look.foreground,
+            line_height: look.line_height(),
+        };
+        let editor = TextArea {
+            wrap: false,
+            tab_spaces: Some(4),
+            auto_indent: true,
+            highlight: Some(&highlight),
+            padding: (8.0, 8.0),
+            line_height: code.line_height,
+            selection: look.selection,
+            caret: look.caret,
+            readonly: self.readonly,
+        };
 
-            // With completions open, the keys that choose among them are
-            // theirs: the text area does not see them.
-            let text_id = Self::text_id(id);
-            let popup_id = Self::completion_id(id);
-            let focused = ui.focused(&text_id);
-            let completing = self.support.filter(|_| focused && !self.readonly);
-            if state.completion.is_some() && (completing.is_none() || !ui.is_popup_open(&popup_id)) {
+        // With completions open, the keys that choose among them are
+        // theirs: the text area does not see them.
+        let text_id = Self::text_id(id);
+        let popup_id = Self::completion_id(id);
+        let focused = ui.focused(&text_id);
+        let completing = self.support.filter(|_| focused && !self.readonly);
+        if state.completion.is_some() && (completing.is_none() || !ui.is_popup_open(&popup_id)) {
+            state.completion = None;
+            ui.close_popup(&popup_id);
+        }
+        let input = ui.input().clone();
+        let open = state.completion.is_some();
+        let invoke = completing.is_some() && input.modifiers.command() && input.keys.contains(&Key::Space);
+        let mut step = 0i32;
+        let mut accept = None;
+        if let Some(list) = &state.completion {
+            match input.navigation {
+                Some(TextNavigation::Up) => step = -1,
+                Some(TextNavigation::Down) => step = 1,
+                _ => {}
+            }
+            if (input.activate && input.keys.contains(&Key::Enter)) || (input.tab && ui.consume_key(Key::Tab)) {
+                accept = Some(list.selected);
+            }
+            if ui.consume_key(Key::Escape) {
                 state.completion = None;
                 ui.close_popup(&popup_id);
             }
-            let input = ui.input().clone();
-            let open = state.completion.is_some();
-            let invoke = completing.is_some() && input.modifiers.command() && input.keys.contains(&Key::Space);
-            let mut step = 0i32;
-            let mut accept = None;
-            if let Some(list) = &state.completion {
-                match input.navigation {
-                    Some(TextNavigation::Up) => step = -1,
-                    Some(TextNavigation::Down) => step = 1,
-                    _ => {}
-                }
-                if (input.activate && input.keys.contains(&Key::Enter)) || (input.tab && ui.consume_key(Key::Tab)) {
-                    accept = Some(list.selected);
-                }
-                if ui.consume_key(Key::Escape) {
-                    state.completion = None;
-                    ui.close_popup(&popup_id);
-                }
-            }
-            let response = ui.with_style(code.style(TextAlign::Left), |ui| {
+        }
+        let response = view.canvas(ui, |ui, rect| {
+            ui.with_style(code.style(TextAlign::Left), |ui| {
                 ui.with_input(
                     |input| {
                         if open {
@@ -620,127 +666,133 @@ impl<'a> CodeEditor<'a> {
                             input.text.clear();
                         }
                     },
-                    |ui| editor.show(ui, &text_id, view, text),
+                    |ui| editor.show(ui, &text_id, rect, text),
                 )
-            });
-            changed = response.changed;
-            state.highlighted = cache.into_inner();
-            let mut cursor = response.cursor;
+            })
+        });
+        let mut changed = response.changed;
+        state.highlighted = cache.into_inner();
+        let mut cursor = response.cursor;
 
-            if let Some(support) = completing {
-                let mut ask = None;
-                if let Some(list) = state.completion.as_mut().filter(|_| step != 0) {
-                    let count = list.shown.len().max(1) as i32;
-                    list.selected = (list.selected as i32 + step).rem_euclid(count) as usize;
+        if let Some(support) = completing {
+            let mut ask = None;
+            if let Some(list) = state.completion.as_mut().filter(|_| step != 0) {
+                let count = list.shown.len().max(1) as i32;
+                list.selected = (list.selected as i32 + step).rem_euclid(count) as usize;
+            }
+            if let Some(index) = accept {
+                if let Some(list) = state.completion.take() {
+                    ui.close_popup(&popup_id);
+                    if let Some(item) = list.shown.get(index) {
+                        cursor = complete_with(ui, &text_id, text, &list.offered, item, cursor);
+                        changed = true;
+                        ask = after_trigger(support, text, cursor).then_some(false);
+                    }
                 }
-                if let Some(index) = accept {
-                    if let Some(list) = state.completion.take() {
+            } else if invoke {
+                ask = Some(true);
+            } else if response.changed {
+                let typed = input.text.chars().last();
+                if let Some(c) = typed {
+                    if c.is_alphanumeric() || c == '_' || support.triggers().contains(&c) {
+                        ask = Some(false);
+                    }
+                } else if (input.backspace || input.delete) && open {
+                    ask = Some(false);
+                }
+                if ask.is_none() {
+                    state.completion = None;
+                    ui.close_popup(&popup_id);
+                }
+            } else if state.completion.is_some() && cursor != state.cursor {
+                state.completion = None;
+                ui.close_popup(&popup_id);
+            }
+            if let Some(explicit) = ask {
+                let previous = state.completion.take();
+                state.completion = offer(support, text, cursor, explicit, previous);
+                if state.completion.is_some() {
+                    ui.open_popup(&popup_id);
+                } else {
+                    ui.close_popup(&popup_id);
+                }
+            }
+
+            // The list, under the caret; a click on one takes it.
+            if let Some(list) = state.completion.as_mut() {
+                match completion_list(ui, &popup_id, &view, response.caret, list, look) {
+                    None => state.completion = None,
+                    Some(Some(index)) => {
+                        let list = state.completion.take().unwrap_or_default();
                         ui.close_popup(&popup_id);
                         if let Some(item) = list.shown.get(index) {
                             cursor = complete_with(ui, &text_id, text, &list.offered, item, cursor);
                             changed = true;
-                            ask = after_trigger(support, text, cursor).then_some(false);
                         }
+                        ui.request_focus(&text_id);
                     }
-                } else if invoke {
-                    ask = Some(true);
-                } else if response.changed {
-                    let typed = input.text.chars().last();
-                    if let Some(c) = typed {
-                        if c.is_alphanumeric() || c == '_' || support.triggers().contains(&c) {
-                            ask = Some(false);
-                        }
-                    } else if (input.backspace || input.delete) && open {
-                        ask = Some(false);
-                    }
-                    if ask.is_none() {
-                        state.completion = None;
-                        ui.close_popup(&popup_id);
-                    }
-                } else if state.completion.is_some() && cursor != state.cursor {
-                    state.completion = None;
-                    ui.close_popup(&popup_id);
-                }
-                if let Some(explicit) = ask {
-                    let previous = state.completion.take();
-                    state.completion = offer(support, text, cursor, explicit, previous);
-                    if state.completion.is_some() {
-                        ui.open_popup(&popup_id);
-                    } else {
-                        ui.close_popup(&popup_id);
-                    }
-                }
-
-                // The list, under the caret; a click on one takes it.
-                let anchor = Rect::new(response.caret.x, response.caret.y, 1.0, response.caret.height);
-                if let Some(list) = state.completion.as_mut() {
-                    match completion_list(ui, &popup_id, anchor, list, look) {
-                        None => state.completion = None,
-                        Some(Some(index)) => {
-                            let list = state.completion.take().unwrap_or_default();
-                            ui.close_popup(&popup_id);
-                            if let Some(item) = list.shown.get(index) {
-                                cursor = complete_with(ui, &text_id, text, &list.offered, item, cursor);
-                                changed = true;
-                            }
-                            ui.request_focus(&text_id);
-                        }
-                        Some(None) => {}
-                    }
+                    Some(None) => {}
                 }
             }
-            state.cursor = cursor;
+        }
+        state.cursor = cursor;
 
-            // The numbers scroll with the text.
-            fill(ui, gutter, look.background);
-            fill(ui, Rect::new(gutter.right() - 1.0, gutter.y, 1.0, gutter.height), look.rule);
-            let numbers = Text {
-                color: look.line_numbers,
-                ..code
+        // The numbers scroll with the text.
+        gutter.canvas(ui, |ui, rect| fill(ui, rect, look.background));
+        gutter
+            .take_at_most(Side::Right, 1.0, 0.0)
+            .show(ui, |ui, rect| fill(ui, rect, look.rule));
+        let numbers = Text {
+            color: look.line_numbers,
+            ..code
+        };
+        let line = numbers.line_height;
+        // As tall as the text area's lines and padding, and never scrolled
+        // short of where the text is.
+        let length = (16.0 + line_count as f32 * line).max(response.scroll.y + gutter.height());
+        let mut lines = gutter
+            .inset(Insets::new(0.0, 0.0, 8.0, 0.0))
+            .scrolled(Axis::Vertical, length, response.scroll.y);
+        let first = (response.scroll.y / line).floor().max(0.0) as usize;
+        let shown = (lines.visible().height / line).ceil() as usize + 1;
+        lines.skip(Side::Top, 8.0 + first as f32 * line);
+        for index in first..(first + shown).min(line_count) {
+            let Some(row) = lines.take(Side::Top, line, 0.0) else { break };
+            row.show(ui, |ui, rect| numbers.paint(ui, rect, &(index + 1).to_string(), TextAlign::Right));
+        }
+
+        // The problem at the caret, or the first, along the bottom.
+        if let Some(mut strip) = strip {
+            strip.canvas(ui, |ui, rect| fill(ui, rect, look.status));
+            strip
+                .take_at_most(Side::Top, 1.0, 0.0)
+                .show(ui, |ui, rect| fill(ui, rect, look.rule));
+            let found = problems.borrow();
+            let at = byte_of(text, cursor);
+            let here = found
+                .iter()
+                .find(|d| d.range.start <= at && at <= d.range.end)
+                .or_else(|| found.first());
+            let mut room = strip.inset(Insets::symmetric(8.0, 0.0));
+            let count = match found.len() {
+                0 => String::new(),
+                1 => "1 problem".to_string(),
+                n => format!("{n} problems"),
             };
-            let line = numbers.line_height;
-            ui.with_clip(gutter, |ui| {
-                let first = (response.scroll.y / line).floor().max(0.0) as usize;
-                let shown = (gutter.height / line).ceil() as usize + 1;
-                for index in first..(first + shown).min(line_count) {
-                    let y = gutter.y + 8.0 + index as f32 * line - response.scroll.y;
-                    let row = Rect::new(gutter.x, y, gutter.width - 1.0 - 8.0, line);
-                    numbers.paint(ui, row, &(index + 1).to_string(), TextAlign::Right);
+            let count_text = Text { color: look.status_text, ..label_text(look) };
+            let count_width = count_text.width(ui, &count);
+            room.canvas(ui, |ui, rect| count_text.paint(ui, rect, &count, TextAlign::Right));
+            room.skip(Side::Right, count_width + 12.0);
+            match here {
+                Some(problem) => {
+                    let line = text[..problem.range.start.min(text.len())].matches('\n').count() + 1;
+                    let colour = if problem.severity == Severity::Error { look.error } else { look.warning };
+                    let message = Text { color: colour, ..label_text(look) };
+                    room.show(ui, |ui, rect| message.paint(ui, rect, &format!("Ln {line}: {}", problem.message), TextAlign::Left));
                 }
-            });
-
-            // The problem at the caret, or the first, along the bottom.
-            if self.support.is_some() {
-                let strip = Rect::new(inner.x, inner.bottom() - status_height, inner.width, status_height);
-                fill(ui, strip, look.status);
-                fill(ui, Rect::new(strip.x, strip.y, strip.width, 1.0), look.rule);
-                let found = problems.borrow();
-                let at = byte_of(text, cursor);
-                let here = found
-                    .iter()
-                    .find(|d| d.range.start <= at && at <= d.range.end)
-                    .or_else(|| found.first());
-                let room = Rect::new(strip.x + 8.0, strip.y + 1.0, (strip.width - 16.0).max(0.0), strip.height - 1.0);
-                let count = match found.len() {
-                    0 => String::new(),
-                    1 => "1 problem".to_string(),
-                    n => format!("{n} problems"),
-                };
-                let count_text = Text { color: look.status_text, ..label_text(look) };
-                let count_width = count_text.width(ui, &count);
-                count_text.paint(ui, room, &count, TextAlign::Right);
-                let message_room = Rect::new(room.x, room.y, (room.width - count_width - 12.0).max(0.0), room.height);
-                match here {
-                    Some(problem) => {
-                        let line = text[..problem.range.start.min(text.len())].matches('\n').count() + 1;
-                        let colour = if problem.severity == Severity::Error { look.error } else { look.warning };
-                        let message = Text { color: colour, ..label_text(look) };
-                        message.paint(ui, message_room, &format!("Ln {line}: {}", problem.message), TextAlign::Left);
-                    }
-                    None => count_text.paint(ui, message_room, "No problems", TextAlign::Left),
-                }
+                None => room.show(ui, |ui, rect| count_text.paint(ui, rect, "No problems", TextAlign::Left)),
             }
-        });
+        }
         ui.set_data(id, state);
         changed
     }
@@ -801,9 +853,13 @@ fn offer(support: &dyn LanguageSupport, text: &str, cursor: usize, explicit: boo
     Some(Open { offered, shown, selected, first: 0 })
 }
 
-/// The completion list under the caret. `None` once it closed, by a press
-/// outside it or Escape; otherwise the completion clicked, if any.
-fn completion_list(ui: &mut Ui, id: &str, anchor: Rect, list: &mut Open, look: &CodeEditorLook) -> Option<Option<usize>> {
+/// The completion list under the caret at `anchor`, floating from `view`.
+/// `None` once it closed, by a press outside it or Escape; otherwise the
+/// completion clicked, if any.
+fn completion_list(ui: &mut Ui, id: &str, view: &Area, anchor: Rect, list: &mut Open, look: &CodeEditorLook) -> Option<Option<usize>> {
+    if !ui.is_popup_open(id) {
+        return None;
+    }
     let row = (look.font_size * 1.65).round();
     let rows = list.shown.len().min(COMPLETION_ROWS);
     if list.selected < list.first {
@@ -832,27 +888,32 @@ fn completion_list(ui: &mut Ui, id: &str, anchor: Rect, list: &mut Open, look: &
     let width = (widest + 20.0).clamp(220.0, 560.0);
     let documentation = list.shown.get(list.selected).and_then(|c| c.documentation.clone());
     let documentation_height = if documentation.is_some() { row + 6.0 } else { 0.0 };
-    let size = Vec2::new(width, rows as f32 * row + 2.0 + documentation_height);
-    let backing = Style {
-        fill: look.menu,
-        stroke: look.menu_border,
-        stroke_width: 1.0,
-        radius: 3.0,
-        ..Style::default()
-    };
-    let saved = std::mem::replace(&mut ui.theme.popup, backing);
-    let shadow = std::mem::replace(&mut ui.theme.palette.shadow, [0.0, 0.0, 0.0, 0.35]);
-    let result = ui.popup(id, anchor, size, Placement::Below, |ui, area| {
-        let wheel = ui.take_scroll(area);
+    let height = rows as f32 * row + 2.0 + documentation_height;
+    let (room, insets) = float_popup(view, anchor, width, height);
+    let surface_rect = room.rect().inset_by(insets);
+    if dismissed(ui, id, surface_rect, anchor) {
+        return None;
+    }
+    room.canvas(ui, |ui, _| {
+        ui.reserve(Layer::OVERLAY, surface_rect);
+        surface(ui, surface_rect, look, 3.0, 0.35);
+        // Claims the list's id, which is what keeps it open next frame; with
+        // no room, so it never takes a press from the rows or focus from the
+        // text.
+        ui.interact(id, surface_rect.split_top(0.0, 0.0).0);
+        let wheel = ui.take_scroll(surface_rect);
         if wheel.y != 0.0 {
             let last = list.shown.len().saturating_sub(rows);
             list.first = if wheel.y > 0.0 { (list.first + 1).min(last) } else { list.first.saturating_sub(1) };
         }
-        let mut chosen = None;
-        for slot in 0..rows {
-            let index = list.first + slot;
-            let Some(item) = list.shown.get(index) else { break };
-            let at = Rect::new(area.x + 1.0, area.y + 1.0 + slot as f32 * row, area.width - 2.0, row);
+    });
+    let mut inside = room.inset(insets).pad(1.0);
+    let mut chosen = None;
+    for slot in 0..rows {
+        let index = list.first + slot;
+        let Some(item) = list.shown.get(index) else { break };
+        let Some(place) = inside.take(Side::Top, row, 0.0) else { break };
+        place.show(ui, |ui, at| {
             let row_id = format!("{id}.{slot}");
             let response = ui.interact(&row_id, at);
             ui.untabbable(&row_id);
@@ -864,31 +925,35 @@ fn completion_list(ui: &mut Ui, id: &str, anchor: Rect, list: &mut Open, look: &
             }
             let colour = look.paint(item.kind).map_or(look.menu_text, |p| p.color);
             let text = Text { color: colour, ..label.clone() };
-            text.paint(ui, Rect::new(at.x + 8.0, at.y, at.width - 16.0, row), &item.label, TextAlign::Left);
+            let words = at.inset_by(Insets::symmetric(8.0, 0.0));
+            text.paint(ui, words, &item.label, TextAlign::Left);
             if let Some(word) = &item.detail {
-                detail.paint(ui, Rect::new(at.x + 8.0, at.y, at.width - 16.0, row), word, TextAlign::Right);
+                detail.paint(ui, words, word, TextAlign::Right);
             }
             if response.clicked {
                 chosen = Some(index);
             }
-        }
-        if let Some(line) = &documentation {
-            let top = area.y + 1.0 + rows as f32 * row;
-            fill(ui, Rect::new(area.x + 1.0, top + 2.0, area.width - 2.0, 1.0), look.menu_border);
+        });
+    }
+    if let Some(line) = &documentation {
+        // A rule, then the line about the chosen completion.
+        inside.skip(Side::Top, 2.0);
+        if let Some(rule) = inside.take(Side::Top, 1.0, 1.0) {
+            rule.show(ui, |ui, rect| fill(ui, rect, look.menu_border));
             let note = Text { color: look.detail, ..detail.clone() };
-            note.paint(ui, Rect::new(area.x + 8.0, top + 4.0, area.width - 16.0, row), line, TextAlign::Left);
+            inside
+                .take_at_most(Side::Top, row, 0.0)
+                .inset(Insets::symmetric(7.0, 0.0))
+                .show(ui, |ui, rect| note.paint(ui, rect, line, TextAlign::Left));
         }
-        chosen
-    });
-    ui.theme.popup = saved;
-    ui.theme.palette.shadow = shadow;
-    result
+    }
+    Some(chosen)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ui_kit_immediate::Input;
+    use ui_kit_immediate::{Input, Vec2};
 
     /// Node names after `= `, and a problem wherever `bad` is written.
     struct Nodes;
@@ -912,9 +977,14 @@ mod tests {
         }
     }
 
+    /// A page 400 by 300 to draw the editor on, the frame begun with `input`.
+    fn page(ui: &mut Ui, input: Input) -> Area {
+        Area::begin(ui, Input { viewport: Some(Rect::new(0.0, 0.0, 400.0, 300.0)), ..input })
+    }
+
     fn frame(ui: &mut Ui, text: &mut String, input: Input) -> bool {
-        ui.begin(input);
-        let changed = CodeEditor::new().support(&Nodes).show(ui, "editor", Rect::new(0.0, 0.0, 400.0, 300.0), text);
+        let page = page(ui, input);
+        let changed = CodeEditor::new().support(&Nodes).show(ui, "editor", page, text);
         ui.end();
         changed
     }
@@ -971,14 +1041,56 @@ mod tests {
         let (mut ui, mut text) = focused();
         text.push_str("ok
 bad");
-        ui.begin(Input::default());
-        CodeEditor::new().support(&Nodes).show(&mut ui, "editor", Rect::new(0.0, 0.0, 400.0, 300.0), &mut text);
+        let page = page(&mut ui, Input::default());
+        CodeEditor::new().support(&Nodes).show(&mut ui, "editor", page, &mut text);
         let commands = ui.end();
         assert!(commands.iter().any(|c| c.text.contains("Ln 2: bad is bad")));
         assert!(commands.iter().any(|c| c.text == "1 problem"));
         let colours = underlined("ok bad", vec![(0..2, Paint::from([1.0; 4]))], &[(3..6, [1.0, 0.0, 0.0, 1.0])], [0.5; 4]);
         let under: Vec<_> = colours.iter().filter(|(_, p)| p.underline.is_some()).map(|(r, _)| r.clone()).collect();
         assert_eq!(under, vec![3..6]);
+    }
+
+    #[test]
+    fn the_completion_list_floats_on_the_overlay_inside_the_page() {
+        let (mut ui, mut text) = focused();
+        frame(&mut ui, &mut text, typed("x = "));
+        let page = page(&mut ui, typed("N"));
+        CodeEditor::new().support(&Nodes).show(&mut ui, "editor", page, &mut text);
+        let commands = ui.end();
+        let row = commands.iter().find(|c| c.text == "Number.Add").expect("the list shows the matches");
+        assert_eq!(row.layer, Layer::OVERLAY);
+        let clip = row.clip.unwrap();
+        assert!(clip.x >= 0.0 && clip.y >= 0.0 && clip.right() <= 400.0 && clip.bottom() <= 300.0, "{clip:?}");
+    }
+
+    #[test]
+    fn the_language_picker_opens_a_list_and_a_click_chooses() {
+        let mut ui = Ui::default();
+        ui.set_text_measure(|text, _| text.chars().count() as f32 * 8.0);
+        let mut text = String::new();
+        let mut show = |ui: &mut Ui, pointer: (f32, f32), down: bool| {
+            let input = Input { pointer: Some(Vec2::new(pointer.0, pointer.1)), down, ..Input::default() };
+            let page = page(ui, input);
+            CodeEditor::new().language("wgsl").show(ui, "editor", page, &mut text);
+            ui.end().to_vec()
+        };
+        let languages = LanguageRegistry::get().languages();
+        // The picker is after "Language:" in the toolbar.
+        let picker = (100.0, 15.0);
+        show(&mut ui, picker, false);
+        show(&mut ui, picker, true);
+        show(&mut ui, picker, false);
+        assert!(ui.is_popup_open("editor.language"));
+        let commands = show(&mut ui, picker, false);
+        let option = commands.iter().find(|c| c.text == languages[1].name && c.layer == Layer::OVERLAY).expect("the list");
+        let at = option.clip.unwrap();
+        let at = (at.x + 4.0, at.y + at.height / 2.0);
+        show(&mut ui, at, true);
+        show(&mut ui, at, false);
+        assert!(!ui.is_popup_open("editor.language"));
+        let commands = show(&mut ui, (0.0, 0.0), false);
+        assert!(commands.iter().any(|c| c.text == languages[1].name), "the picker shows the language chosen");
     }
 
     #[test]
@@ -994,9 +1106,9 @@ bad");
     #[test]
     fn the_editor_draws_and_keeps_its_text() {
         let mut ui = Ui::default();
-        ui.begin(Input::default());
+        let page = page(&mut ui, Input::default());
         let mut text = String::from("fn main() {}\n");
-        let changed = CodeEditor::new().language("wgsl").show(&mut ui, "editor", Rect::new(0.0, 0.0, 400.0, 300.0), &mut text);
+        let changed = CodeEditor::new().language("wgsl").show(&mut ui, "editor", page, &mut text);
         let commands = ui.end();
         assert!(!changed);
         assert_eq!(text, "fn main() {}\n");
