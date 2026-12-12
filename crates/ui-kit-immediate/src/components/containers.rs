@@ -9,7 +9,7 @@ use super::theme::with_alpha;
 use super::Label;
 use crate::icon::Icon;
 use crate::vector::line;
-use crate::{Area, Axis, Column, Insets, Key, Layer, Side, Size, Ui};
+use crate::{Area, Axis, Column, Insets, Key, Layer, Side, Ui};
 use ui_kit_core::{Color, Point, TextAlign};
 
 /// The bar before a section title, and the room between them.
@@ -427,11 +427,13 @@ pub fn card_header(ui: &mut Ui, mut area: Area, title: &str, subtitle: &str) -> 
 }
 
 /// One line of a list of facts: a muted caption on the left, its value on
-/// the right.
+/// the right. Halves of any row, however narrow: a row thinner than the gap
+/// between them gets thin halves, not a panic.
 pub fn stat_row(ui: &mut Ui, area: Area, caption: &str, value: &str) {
-    let [left, right] = area
-        .split_n(Axis::Horizontal, [Size::Fill(0.5), Size::Fill(0.5)], 8.0)
-        .expect("two fills always fit");
+    let [left, right]: [Area; 2] = area
+        .even(Axis::Horizontal, 2, 8.0)
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("`even` gives the count it is asked for"));
     Label::muted().size(13.0).show(ui, left, caption);
     Label::new()
         .size(13.0)
@@ -464,4 +466,23 @@ pub fn empty_state(ui: &mut Ui, area: Area, icon: Icon, title: &str, body: &str)
         .size(13.0)
         .align(TextAlign::Center)
         .show(ui, lines, body);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Harness;
+    use ui_kit_core::Rect;
+
+    /// A row narrower than the gap between caption and value, as a collapsed pane
+    /// hands out: drawn, not a panic.
+    #[test]
+    fn stat_row_fits_a_row_thinner_than_its_gap() {
+        let mut harness = Harness::new(Rect::new(0.0, 0.0, 240.0, 100.0));
+        for width in [0.0, 3.0, 7.9, 120.0] {
+            harness.run(&mut |ui: &mut Ui| {
+                stat_row(ui, Area::root(Rect::new(0.0, 0.0, width, 18.0)), "Used", "1.0 GiB");
+            });
+        }
+    }
 }
